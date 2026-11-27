@@ -1,0 +1,123 @@
+/**
+ * eval.ts — Evaluation harness for SplitVoice parser.
+ * Reports Synthetic and Real-speech fixtures separately with per-stage breakdown.
+ * Usage: npm run eval
+ */
+
+import fs from 'fs';
+import path from 'path';
+import { normalise, convertNumberWords, parse } from '../src/parser/index';
+import { computeShares } from '../src/engine/index';
+import type { GroupMember } from '../src/types';
+
+interface FixtureCase {
+  id: string;
+  language: string;
+  ledger?: 'personal' | 'group';
+  text: string;
+  members: string[];
+  expected_amounts?: number[];
+  expected_payers: Record<string, number>;
+  expected_shares: Record<string, number>;
+}
+
+const PASS_THRESHOLD = 0.85;
+
+function buildMembers(names: string[]): GroupMember[] {
+  return names.map((name) => ({
+    name,
+    aliases: name === 'Karthik' ? ['Machi', 'Kartik'] : [],
+    upi_id: `${name.toLowerCase()}@demo.upi`,
+  }));
+}
+
+function mapsEqual(a: Record<string, number>, b: Record<string, number>): boolean {
+  const keysA = Object.keys(a).filter((k) => a[k] !== 0).sort();
+  const keysB = Object.keys(b).filter((k) => b[k] !== 0).sort();
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((k, i) => k === keysB[i] && a[k] === b[k]);
+}
+
+function evalSuite(label: string, cases: FixtureCase[], enforceThreshold: boolean): number {
+  const perLang: Record<string, { passed: number; total: number }> = {};
+  let totalPassed = 0;
+
+  console.log(`\n=== ${label} (${cases.length} cases) ===`);
+
+  for (const c of cases) {
+    const members = buildMembers(c.members);
+    const isPersonal = c.ledger === 'personal';
+    const norm = convertNumberWords(normalise(c.text));
+
+    // Stage 1: transcript/normalisation has expected amounts
+    const amountsOk = c.expected_amounts
+      ? c.expected_amounts.every((amt) => norm.includes(String(amt)))
+      : /\d+/.test(norm);
+
+    // Stage 2: parse intent & payers
+    const res = parse(c.text, members, 'You', isPersonal);
+    const actualPayers: Record<string, number> = {};
+    for (const p of res.payers) {
+      actualPayers[p.member] = (actualPayers[p.member] ?? 0) + p.amount_paise;
+    }
+    const payersOk = mapsEqual(actualPayers, c.expected_payers);
+
+    // Stage 3: final shares
+    const participants = res.participants === 'all' ? c.members : res.participants;
+    const actualShares = isPersonal
+      ? { You: res.total_paise }
+      : computeShares(res.total_paise, participants, res.split, res.exclusions);
+    const sharesOk = mapsEqual(actualShares, c.expected_shares);
+
+    const passed = amountsOk && payersOk && sharesOk;
+
+    if (!perLang[c.language]) perLang[c.language] = { passed: 0, total: 0 };
+    perLang[c.language].total += 1;
+    if (passed) {
+      perLang[c.language].passed += 1;
+      totalPassed += 1;
+    }
+
+    const status = passed ? 'PASS' : 'FAIL';
+    console.log(
+      `[${status}] ${c.id.padEnd(14)} (${c.language.padEnd(8)}) stages:[amt=${amountsOk ? 'ok' : 'X'} pay=${payersOk ? 'ok' : 'X'} shr=${sharesOk ? 'ok' : 'X'}]`,
+    );
+    if (!passed) {
+      if (!payersOk) console.log(`       payers expected=${JSON.stringify(c.expected_payers)} actual=${JSON.stringify(actualPayers)}`);
+      if (!sharesOk) console.log(`       shares expected=${JSON.stringify(c.expected_shares)} actual=${JSON.stringify(actualShares)}`);
+    }
+  }
+
+  console.log('--- Per-language pass rate ---');
+  for (const [lang, stats] of Object.entries(perLang)) {
+    const pct = ((stats.passed / stats.total) * 100).toFixed(1);
+    console.log(`  ${lang.padEnd(10)}: ${stats.passed}/${stats.total} (${pct}%)`);
+  }
+
+  const rate = cases.length > 0 ? totalPassed / cases.length : 1;
+  console.log(`Suite ${label}: ${totalPassed}/${cases.length} (${(rate * 100).toFixed(1)}%)`);
+
+  if (enforceThreshold && rate < PASS_THRESHOLD) {
+    return 1;
+  }
+  return 0;
+}
+
+function run(): void {
+  const synthPath = path.resolve('tests/fixtures/utterances.json');
+  const synthCases = JSON.parse(fs.readFileSync(synthPath, 'utf8')) as FixtureCase[];
+  const synthExit = evalSuite('Synthetic Fixtures (Rule Parser)', synthCases, true);
+
+  const realPath = path.resolve('tests/fixtures/real/cases.json');
+  if (fs.existsSync(realPath)) {
+    const realCases = JSON.parse(fs.readFileSync(realPath, 'utf8')) as FixtureCase[];
+    // Real messy speech requires LLM for full accuracy; report separately without failing offline CI
+    evalSuite('Real-Speech Fixtures (Rule Baseline)', realCases, false);
+  }
+
+  if (synthExit !== 0) {
+    process.exit(1);
+  }
+}
+
+run();

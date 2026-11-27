@@ -1,0 +1,38 @@
+[
+  {
+    "id": "real-ta-01",
+    "language": "ta",
+    "text": "டேய் நாங்க வந்து 2000 ரூபா செலவு பண்ணனும் அதுல வந்து அருண் வந்து காசு கட்டணும் அதுக்கப்புறம் கார்த்திக் ஸ்லிப் பண்ண வேண்டாம் நாங்க ரெண்டு பேருக்குமே இருக்கறவங்களுக்கு எல்லாம் ஈக்குவல் ஸ்பிலிட்டா கொடுத்துடு",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_amounts": [2000],
+    "expected_payers": { "Arun": 200000 },
+    "expected_shares": { "You": 66667, "Arun": 66667, "Priya": 66666 }
+  },
+  {
+    "id": "real-ta-02",
+    "language": "ta",
+    "text": "டின்னர் 2400 ஆச்சு, நான் 1500 கொடுத்தேன், கார்த்திக் 900, அருணை விட்டுட்டு சமமா பிரி",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_amounts": [2400, 1500, 900],
+    "expected_payers": { "You": 150000, "Karthik": 90000 },
+    "expected_shares": { "You": 80000, "Karthik": 80000, "Priya": 80000 }
+  },
+  {
+    "id": "real-hi-01",
+    "language": "hi",
+    "text": "अरे भाई होटल का बिल 2000 आया, मैंने दिए, कार्तिक को छोड़ दो, प्रिया तीन चौथाई देगी और बाकी बराबर बांट दो",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_amounts": [2000],
+    "expected_payers": { "You": 200000 },
+    "expected_shares": { "Priya": 150000, "You": 25000, "Arun": 25000 }
+  },
+  {
+    "id": "real-tanglish-01",
+    "language": "tanglish",
+    "text": "machan hotel stay 2000 aachu, karthik vendam, naan pay pannen, priya 3/4 eduthuppa meedhi equal",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_amounts": [2000],
+    "expected_payers": { "You": 200000 },
+    "expected_shares": { "Priya": 150000, "You": 25000, "Arun": 25000 }
+  }
+]

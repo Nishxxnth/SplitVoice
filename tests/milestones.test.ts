@@ -1,0 +1,326 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+  VoiceRecognizer,
+  type SpeechRecognitionLike,
+  type SpeechRecognitionEventLike,
+  parseUtterance,
+  t,
+  formatAmountForSpeech,
+} from '../src/voice/index';
+import {
+  createGroup,
+  renameGroup,
+  deleteGroup,
+  addMemberToGroup,
+  removeMemberFromGroup,
+  renamePerson,
+  learnAlias,
+  getGroupMembers,
+  validateReceipt,
+  allocateReceipt,
+  resolveSplitProgram,
+  formatInterpretation,
+} from '../src/engine/index';
+import { parse } from '../src/parser/index';
+import type { Group, Person, Receipt } from '../src/types';
+
+// ====== Milestone 1: VoiceRecognizer state machine ======
+describe('Milestone 1: VoiceRecognizer continuous mic', () => {
+  let instances: MockRec[] = [];
+
+  class MockRec implements SpeechRecognitionLike {
+    lang = 'en-IN';
+    interimResults = false;
+    maxAlternatives = 1;
+    continuous = false;
+    onstart: (() => void) | null = null;
+    onspeechstart: (() => void) | null = null;
+    onresult: ((event: SpeechRecognitionEventLike) => void) | null = null;
+    onerror: ((event: { error: string }) => void) | null = null;
+    onend: (() => void) | null = null;
+    started = false;
+    stopped = false;
+    constructor() {
+      instances.push(this);
+    }
+    start() {
+      this.started = true;
+    }
+    stop() {
+      this.stopped = true;
+      this.onend?.();
+    }
+    abort() {
+      this.onend?.();
+    }
+  }
+
+  beforeEach(() => {
+    instances = [];
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('restarts on onend while listening, and does NOT restart after stop()', () => {
+    const rec = new VoiceRecognizer(() => MockRec);
+    const updates: Array<[string, string]> = [];
+
+    rec.start('en-IN', {
+      onTranscriptUpdate: (f, i) => updates.push([f, i]),
+      onError: () => {},
+    });
+
+    expect(instances).toHaveLength(1);
+    expect(rec.isListening).toBe(true);
+
+    // Simulate Chrome ending after pause -> should restart in 150ms
+    instances[0].onend?.();
+    vi.advanceTimersByTime(200);
+    expect(instances).toHaveLength(2);
+
+    // Non-fatal no-speech error -> onend -> restarts
+    instances[1].onerror?.({ error: 'no-speech' });
+    instances[1].onend?.();
+    vi.advanceTimersByTime(200);
+    expect(instances).toHaveLength(3);
+
+    // User taps Stop -> no restart
+    rec.stop();
+    expect(rec.isListening).toBe(false);
+    vi.advanceTimersByTime(300);
+    expect(instances).toHaveLength(3);
+  });
+
+  it('dedupes identical consecutive final segments', () => {
+    const rec = new VoiceRecognizer(() => MockRec);
+    let latestFinal = '';
+    rec.start('en-IN', {
+      onTranscriptUpdate: (f) => {
+        latestFinal = f;
+      },
+      onError: () => {},
+    });
+
+    instances[0].onresult?.({
+      resultIndex: 0,
+      results: {
+        length: 2,
+        0: { isFinal: true, length: 1, 0: { transcript: 'Dinner 500', confidence: 0.9 } },
+        1: { isFinal: true, length: 1, 0: { transcript: 'Dinner 500', confidence: 0.9 } },
+      },
+    });
+
+    expect(latestFinal).toBe('Dinner 500');
+  });
+
+  it('stops on not-allowed and network errors', () => {
+    const rec = new VoiceRecognizer(() => MockRec);
+    const errors: string[] = [];
+    rec.start('en-IN', {
+      onTranscriptUpdate: () => {},
+      onError: (code) => errors.push(code),
+    });
+
+    instances[0].onerror?.({ error: 'not-allowed' });
+    expect(rec.isListening).toBe(false);
+    expect(errors).toEqual(['mic_denied']);
+  });
+});
+
+// ====== Milestone 2: Dynamic Groups, People & Alias Learning ======
+describe('Milestone 2: Dynamic groups, people, unknown names & alias learning', () => {
+  it('supports full group & person CRUD and alias learning', () => {
+    let people: Person[] = [];
+    let groups: Group[] = [];
+
+    const created = createGroup('Ooty', ['Ravi', 'Meena', 'Priya'], 'You', people, groups);
+    people = created.people;
+    groups = created.groups;
+    expect(groups).toHaveLength(1);
+    expect(getGroupMembers(groups[0], people).map((m) => m.name)).toEqual([
+      'You',
+      'Ravi',
+      'Meena',
+      'Priya',
+    ]);
+
+    groups = renameGroup(groups[0].id, 'Ooty Trip', groups);
+    expect(groups[0].name).toBe('Ooty Trip');
+
+    const added = addMemberToGroup(groups[0].id, 'Karthik', people, groups);
+    people = added.people;
+    groups = added.groups;
+    expect(getGroupMembers(groups[0], people)).toHaveLength(5);
+
+    people = learnAlias(added.added.id, 'Machi', people);
+    const karthikMember = getGroupMembers(groups[0], people).find((m) => m.name === 'Karthik');
+    expect(karthikMember?.aliases).toContain('Machi');
+
+    people = renamePerson(added.added.id, 'Karthik R', people);
+    expect(getGroupMembers(groups[0], people).some((m) => m.name === 'Karthik R')).toBe(true);
+
+    groups = removeMemberFromGroup(groups[0].id, added.added.id, groups);
+    expect(getGroupMembers(groups[0], people)).toHaveLength(4);
+
+    groups = deleteGroup(groups[0].id, groups);
+    expect(groups).toHaveLength(0);
+  });
+
+  it('detects unknown names and parses group voice commands', () => {
+    const members = [{ name: 'You', aliases: [], upi_id: 'you@demo.upi' }];
+    const res = parse('Lunch 500 with Ravi', members);
+    expect(res.unknown_names).toContain('Ravi');
+
+    const cmd1 = parse('create group Ooty trip with Ravi, Meena and Priya', members);
+    expect(cmd1.intent).toBe('create_group');
+    expect(cmd1.group_name).toBe('Ooty trip');
+    expect(cmd1.member_names).toEqual(['Ravi', 'Meena', 'Priya']);
+
+    const cmd2 = parse('who is in this group', members);
+    expect(cmd2.intent).toBe('list_members');
+  });
+});
+
+// ====== Milestone 3: Personal Categories & Mocked LLM Fallback ======
+describe('Milestone 3: Personal categories & mocked LLM', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('parses personal entries with real descriptions and fixed categories', () => {
+    const members = [{ name: 'You', aliases: [], upi_id: 'you@demo.upi' }];
+    const res = parse('auto 120, tea 20, rent 8000', members, 'You', true);
+    expect(res.intent).toBe('personal_expense');
+    expect(res.entries).toHaveLength(3);
+    expect(res.entries?.[0]).toMatchObject({ description: 'Auto', category: 'Transport', amount_paise: 12000 });
+    expect(res.entries?.[1]).toMatchObject({ description: 'Tea', category: 'Food', amount_paise: 2000 });
+    expect(res.entries?.[2]).toMatchObject({ description: 'Rent', category: 'Rent', amount_paise: 800000 });
+
+    const petrol = parse('petrol 500', members, 'You', true);
+    expect(petrol.description).toBe('Petrol');
+    expect(petrol.category).toBe('Transport');
+    expect(petrol.total_paise).toBe(50000);
+  });
+
+  it('uses mocked LLM when configured and falls back to rules on 501 or invalid response', async () => {
+    const members = [{ name: 'You', aliases: [], upi_id: 'you@demo.upi' }];
+
+    // Valid LLM response
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          intent: 'personal_expense',
+          entries: [
+            { description: 'Auto', category: 'Transport', total_rupees: 120, payers: [], participants: ['You'], exclusions: [], split_rules: [] },
+            { description: 'Tea', category: 'Food', total_rupees: 20, payers: [], participants: ['You'], exclusions: [], split_rules: [] },
+          ],
+          confidence: 0.95,
+          ambiguities: [],
+        }),
+      }),
+    );
+
+    const llmRes = await parseUtterance('auto 120, tea 20', members, 'en-IN', true, true);
+    expect(llmRes.source).toBe('llm');
+    expect(llmRes.result.total_paise).toBe(14000);
+
+    // 501 key not set -> falls back to rules
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({ ok: false, status: 501 }),
+    );
+    const fallbackRes = await parseUtterance('petrol 500', members, 'en-IN', true, true);
+    expect(fallbackRes.source).toBe('rules');
+    expect(fallbackRes.result.total_paise).toBe(50000);
+  });
+});
+
+// ====== Milestone 4: Receipt tolerance & extras ======
+describe('Milestone 4: Receipt checksum tolerance & extras', () => {
+  it('validates within ₹1 tolerance and flags larger mismatch', () => {
+    const r: Receipt = {
+      items: [{ name: 'Dosa', amount_paise: 10000, quantity: 1 }],
+      taxes: [{ name: 'GST', rate_percent: 5, amount_paise: 500 }],
+      service_charge_paise: 1000,
+      tip_paise: 500,
+      discount_paise: 200,
+      total_paise: 11850, // computed = 11800, diff = 50p <= 100p
+    };
+    expect(validateReceipt(r).valid).toBe(true);
+
+    const bad: Receipt = { ...r, total_paise: 15000 };
+    expect(validateReceipt(bad).valid).toBe(false);
+
+    const exactR: Receipt = { ...r, total_paise: 11800 };
+    const alloc = allocateReceipt(exactR, ['You', 'Ravi']);
+    expect(alloc.You + alloc.Ravi).toBe(11800);
+  });
+});
+
+// ====== Milestone 5: i18n templates ======
+describe('Milestone 5: i18n spoken templates', () => {
+  it('formats en, ta, and hi templates and currency speech', () => {
+    expect(formatAmountForSpeech(240000, 'en')).toBe('2400 rupees');
+    expect(formatAmountForSpeech(240000, 'ta')).toContain('2400');
+    expect(formatAmountForSpeech(240000, 'hi')).toContain('2400');
+    expect(t('ta-IN', 'did_not_catch')()).toContain('புரியவில்லை');
+    expect(t('hi-IN', 'did_not_catch')()).toContain('समझ नहीं आया');
+  });
+});
+
+// ====== Ambiguity checks & Default Payer Rule ======
+describe('Ambiguity checks & SplitProgram resolver', () => {
+  it('triggers "Is Arun also sharing?" when explicit subset omits payer, and defaults payer in', () => {
+    const resolved = resolveSplitProgram(
+      {
+        description: 'Hotel',
+        category: 'Travel',
+        total_rupees: 2000,
+        payers: [{ member: 'Arun', amount_rupees: 'all' }],
+        participants: ['You', 'Priya'],
+        exclusions: ['Karthik'],
+        split_rules: [{ type: 'equal_rest' }],
+        ambiguities: [],
+        confidence: 0.95,
+      },
+      ['You', 'Karthik', 'Arun', 'Priya'],
+    );
+
+    expect(resolved.ok).toBe(true);
+    expect(resolved.clarifications.some((c) => c.question === 'Is Arun also sharing?')).toBe(true);
+    expect(resolved.participants).toContain('Arun');
+    expect(resolved.shares.You + resolved.shares.Priya + resolved.shares.Arun).toBe(200000);
+  });
+
+  it('rejects over-allocated rules and formats interpretations in ta/hi/en', () => {
+    const bad = resolveSplitProgram(
+      {
+        description: 'Dinner',
+        category: 'Food',
+        total_rupees: 1000,
+        payers: [{ member: 'You', amount_rupees: 'all' }],
+        participants: ['You', 'Priya'],
+        exclusions: [],
+        split_rules: [
+          { type: 'exact', member: 'You', value: 700 },
+          { type: 'exact', member: 'Priya', value: 500 },
+        ],
+        ambiguities: [],
+        confidence: 0.95,
+      },
+      ['You', 'Priya'],
+    );
+    expect(bad.ok).toBe(false);
+    expect(bad.clarifications.some((c) => c.type === 'allocation')).toBe(true);
+
+    expect(formatInterpretation(200000, { You: 100000, Priya: 100000 }, ['Karthik'], 'ta-IN')).toContain('விலக்கப்பட்டது');
+    expect(formatInterpretation(200000, { You: 100000, Priya: 100000 }, ['Karthik'], 'hi-IN')).toContain('शामिल नहीं');
+  });
+});

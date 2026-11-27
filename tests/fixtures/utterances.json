@@ -1,0 +1,340 @@
+[
+  {
+    "id": "en-01",
+    "language": "en",
+    "text": "Cab 840, Priya and me, equal",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 84000 },
+    "expected_shares": { "You": 42000, "Priya": 42000 }
+  },
+  {
+    "id": "en-02",
+    "language": "en",
+    "text": "Hotel 6000, split in ratio 2 1 1 between me Karthik Priya",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 600000 },
+    "expected_shares": { "You": 300000, "Karthik": 150000, "Priya": 150000 }
+  },
+  {
+    "id": "en-03",
+    "language": "en",
+    "text": "hotel stay expenditure was 2000 and then dont split for karthink, split among the rest of us, I paid and priya takes 3/4th of the share and the remainig is split equally among us",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 200000 },
+    "expected_shares": { "Priya": 150000, "You": 25000, "Arun": 25000 }
+  },
+  {
+    "id": "en-04",
+    "language": "en",
+    "text": "Lunch 1200, equal",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 120000 },
+    "expected_shares": { "You": 30000, "Karthik": 30000, "Arun": 30000, "Priya": 30000 }
+  },
+  {
+    "id": "en-05",
+    "language": "en",
+    "text": "Coffee 400, without Arun",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 40000 },
+    "expected_shares": { "You": 13334, "Karthik": 13333, "Priya": 13333 }
+  },
+  {
+    "id": "en-06",
+    "language": "en",
+    "text": "Movies 1000, Priya takes 60%, remaining equal",
+    "members": ["You", "Arun", "Priya"],
+    "expected_payers": { "You": 100000 },
+    "expected_shares": { "Priya": 60000, "You": 20000, "Arun": 20000 }
+  },
+  {
+    "id": "en-07",
+    "language": "en",
+    "text": "Dinner 1000, Priya takes half and remaining split equally",
+    "members": ["You", "Arun", "Priya"],
+    "expected_payers": { "You": 100000 },
+    "expected_shares": { "Priya": 50000, "You": 25000, "Arun": 25000 }
+  },
+  {
+    "id": "en-08",
+    "language": "en",
+    "text": "Groceries 2k, equal",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 200000 },
+    "expected_shares": { "You": 50000, "Karthik": 50000, "Arun": 50000, "Priya": 50000 }
+  },
+  {
+    "id": "en-09",
+    "language": "en",
+    "text": "Snacks 300, except Priya",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 30000 },
+    "expected_shares": { "You": 10000, "Karthik": 10000, "Arun": 10000 }
+  },
+  {
+    "id": "en-10",
+    "language": "en",
+    "text": "Dinner 1500, You and Arun",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 150000 },
+    "expected_shares": { "You": 75000, "Arun": 75000 }
+  },
+  {
+    "id": "en-11",
+    "language": "en",
+    "text": "Rent 9000, split in ratio 1 1 1 between me Karthik Arun",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 900000 },
+    "expected_shares": { "You": 300000, "Karthik": 300000, "Arun": 300000 }
+  },
+  {
+    "id": "en-12",
+    "language": "en",
+    "text": "Auto 1.5k, Karthik and Priya",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 150000 },
+    "expected_shares": { "Karthik": 75000, "Priya": 75000 }
+  },
+  {
+    "id": "tanglish-01",
+    "language": "tanglish",
+    "text": "Dinner Rs 2,400 aachu, naan 1,500 kuduthen, Machi 900, Arun-a vittutu split pannu",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 150000, "Karthik": 90000 },
+    "expected_shares": { "You": 80000, "Karthik": 80000, "Priya": 80000 }
+  },
+  {
+    "id": "tanglish-02",
+    "language": "tanglish",
+    "text": "Auto aayiram aachu, split pannu",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 100000 },
+    "expected_shares": { "You": 25000, "Karthik": 25000, "Arun": 25000, "Priya": 25000 }
+  },
+  {
+    "id": "tanglish-03",
+    "language": "tanglish",
+    "text": "Tea irunooru, Priya illama split pannu",
+    "members": ["You", "Karthik", "Priya"],
+    "expected_payers": { "You": 20000 },
+    "expected_shares": { "You": 10000, "Karthik": 10000 }
+  },
+  {
+    "id": "tanglish-04",
+    "language": "tanglish",
+    "text": "Lunch munnooru, Arun-a vittuttu split pannu",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 30000 },
+    "expected_shares": { "You": 10000, "Karthik": 10000, "Priya": 10000 }
+  },
+  {
+    "id": "tanglish-05",
+    "language": "tanglish",
+    "text": "Hotel 2000, Karthik-a vittutu, naan kuduthen, Priya takes 3/4th, remaining equal",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 200000 },
+    "expected_shares": { "Priya": 150000, "You": 25000, "Arun": 25000 }
+  },
+  {
+    "id": "tanglish-06",
+    "language": "tanglish",
+    "text": "Cab 600, naan 400 kuduthen, Arun 200, equal",
+    "members": ["You", "Arun", "Priya"],
+    "expected_payers": { "You": 40000, "Arun": 20000 },
+    "expected_shares": { "You": 20000, "Arun": 20000, "Priya": 20000 }
+  },
+  {
+    "id": "tanglish-07",
+    "language": "tanglish",
+    "text": "Dinner 1200, Machi and me, split pannu",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 120000 },
+    "expected_shares": { "You": 60000, "Karthik": 60000 }
+  },
+  {
+    "id": "tanglish-08",
+    "language": "tanglish",
+    "text": "Snacks 400, Karthik illama samamaga split pannu",
+    "members": ["You", "Karthik", "Arun"],
+    "expected_payers": { "You": 40000 },
+    "expected_shares": { "You": 20000, "Arun": 20000 }
+  },
+  {
+    "id": "ta-01",
+    "language": "ta",
+    "text": "டின்னர் 1200, சமமாக பிரி",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 120000 },
+    "expected_shares": { "You": 30000, "Karthik": 30000, "Arun": 30000, "Priya": 30000 }
+  },
+  {
+    "id": "ta-02",
+    "language": "ta",
+    "text": "ஆட்டோ இருநூறு, சமமாக",
+    "members": ["You", "Karthik"],
+    "expected_payers": { "You": 20000 },
+    "expected_shares": { "You": 10000, "Karthik": 10000 }
+  },
+  {
+    "id": "ta-03",
+    "language": "ta",
+    "text": "ஹோட்டல் 2000, Karthik இல்லாம, நான் கொடுத்தேன், Priya takes 3/4th, remaining equal",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 200000 },
+    "expected_shares": { "Priya": 150000, "You": 25000, "Arun": 25000 }
+  },
+  {
+    "id": "ta-04",
+    "language": "ta",
+    "text": "லஞ்ச் ஆயிரம், Arun விட்டுட்டு சமமாக",
+    "members": ["You", "Karthik", "Arun"],
+    "expected_payers": { "You": 100000 },
+    "expected_shares": { "You": 50000, "Karthik": 50000 }
+  },
+  {
+    "id": "ta-05",
+    "language": "ta",
+    "text": "டீ ௧௦௦, சமமாக",
+    "members": ["You", "Priya"],
+    "expected_payers": { "You": 10000 },
+    "expected_shares": { "You": 5000, "Priya": 5000 }
+  },
+  {
+    "id": "ta-06",
+    "language": "ta",
+    "text": "கேப் முன்னூறு, Priya இல்லாம",
+    "members": ["You", "Karthik", "Priya"],
+    "expected_payers": { "You": 30000 },
+    "expected_shares": { "You": 15000, "Karthik": 15000 }
+  },
+  {
+    "id": "hinglish-01",
+    "language": "hinglish",
+    "text": "Dinner 2400 hua, maine 1500 diye, Karthik ne 900, Arun ko chhod ke barabar baant do",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 150000, "Karthik": 90000 },
+    "expected_shares": { "You": 80000, "Karthik": 80000, "Priya": 80000 }
+  },
+  {
+    "id": "hinglish-02",
+    "language": "hinglish",
+    "text": "Auto dedh sau hua, barabar baant do",
+    "members": ["You", "Karthik", "Arun"],
+    "expected_payers": { "You": 15000 },
+    "expected_shares": { "You": 5000, "Karthik": 5000, "Arun": 5000 }
+  },
+  {
+    "id": "hinglish-03",
+    "language": "hinglish",
+    "text": "Cab dhai sau hua, barabar baant do",
+    "members": ["You", "Priya"],
+    "expected_payers": { "You": 25000 },
+    "expected_shares": { "You": 12500, "Priya": 12500 }
+  },
+  {
+    "id": "hinglish-04",
+    "language": "hinglish",
+    "text": "Lunch sava do sau, barabar baant do",
+    "members": ["You", "Karthik", "Arun"],
+    "expected_payers": { "You": 22500 },
+    "expected_shares": { "You": 7500, "Karthik": 7500, "Arun": 7500 }
+  },
+  {
+    "id": "hinglish-05",
+    "language": "hinglish",
+    "text": "Tea paune do sau, barabar",
+    "members": ["You", "Karthik", "Arun", "Priya", "Ravi"],
+    "expected_payers": { "You": 17500 },
+    "expected_shares": { "You": 3500, "Karthik": 3500, "Arun": 3500, "Priya": 3500, "Ravi": 3500 }
+  },
+  {
+    "id": "hinglish-06",
+    "language": "hinglish",
+    "text": "Snacks sade teen sau, barabar",
+    "members": ["You", "Priya"],
+    "expected_payers": { "You": 35000 },
+    "expected_shares": { "You": 17500, "Priya": 17500 }
+  },
+  {
+    "id": "hinglish-07",
+    "language": "hinglish",
+    "text": "Hotel dedh hazaar, Arun ko chhod ke barabar baant do",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 150000 },
+    "expected_shares": { "You": 50000, "Karthik": 50000, "Priya": 50000 }
+  },
+  {
+    "id": "hinglish-08",
+    "language": "hinglish",
+    "text": "Hotel 2000, Karthik ko chhod ke, maine diye, Priya takes 3/4th, remaining equal",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 200000 },
+    "expected_shares": { "Priya": 150000, "You": 25000, "Arun": 25000 }
+  },
+  {
+    "id": "hi-01",
+    "language": "hi",
+    "text": "डिनर १२००, बराबर",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 120000 },
+    "expected_shares": { "You": 30000, "Karthik": 30000, "Arun": 30000, "Priya": 30000 }
+  },
+  {
+    "id": "hi-02",
+    "language": "hi",
+    "text": "ऑटो दो सौ, बराबर",
+    "members": ["You", "Priya"],
+    "expected_payers": { "You": 20000 },
+    "expected_shares": { "You": 10000, "Priya": 10000 }
+  },
+  {
+    "id": "hi-03",
+    "language": "hi",
+    "text": "होटल दो हज़ार, Karthik छोड़ के, मैंने दिए, Priya takes तीन चौथाई, remaining equal",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 200000 },
+    "expected_shares": { "Priya": 150000, "You": 25000, "Arun": 25000 }
+  },
+  {
+    "id": "hi-04",
+    "language": "hi",
+    "text": "चाय सौ रुपये, बराबर",
+    "members": ["You", "Karthik"],
+    "expected_payers": { "You": 10000 },
+    "expected_shares": { "You": 5000, "Karthik": 5000 }
+  },
+  {
+    "id": "hi-05",
+    "language": "hi",
+    "text": "किराया 3000, Arun छोड़ के बराबर",
+    "members": ["You", "Karthik", "Arun", "Priya"],
+    "expected_payers": { "You": 300000 },
+    "expected_shares": { "You": 100000, "Karthik": 100000, "Priya": 100000 }
+  },
+  {
+    "id": "personal-01",
+    "language": "en",
+    "ledger": "personal",
+    "text": "auto 120, tea 20, rent 8000",
+    "members": ["You"],
+    "expected_payers": { "You": 814000 },
+    "expected_shares": { "You": 814000 }
+  },
+  {
+    "id": "personal-02",
+    "language": "en",
+    "ledger": "personal",
+    "text": "petrol 500",
+    "members": ["You"],
+    "expected_payers": { "You": 50000 },
+    "expected_shares": { "You": 50000 }
+  },
+  {
+    "id": "en-13",
+    "language": "en",
+    "text": "Dinner 900, Karthik paid 600, Arun paid 300, equal",
+    "members": ["You", "Karthik", "Arun"],
+    "expected_payers": { "Karthik": 60000, "Arun": 30000 },
+    "expected_shares": { "You": 30000, "Karthik": 30000, "Arun": 30000 }
+  }
+]

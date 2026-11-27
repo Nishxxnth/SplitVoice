@@ -1,0 +1,29 @@
+{
+  "speaker_words": ["i", "me", "my", "main", "maine", "mera", "naan", "namma", "en", "நான்", "என்", "मैं", "मैंने", "मेरा"],
+  "paid_words": ["paid", "gave", "diye", "ne diye", "diya", "kuduthen", "kuduthaan", "kuduthanga", "kattinen", "கொடுத்தேன்", "கொடுத்தான்", "दिए", "दिया"],
+  "split_equal": ["equal", "equally", "split", "barabar", "barabar baant do", "baant do", "split pannu", "samam", "samamaga", "சமமாக", "बराबर", "बाँट दो"],
+  "exclude_words": ["without", "except", "vittutu", "vittuttu", "illama", "chhod ke", "ko chhod ke", "leave out", "not including", "dont split for", "don't split for", "do not split for", "exclude", "not for", "விட்டுட்டு", "இல்லாம", "छोड़ के"],
+  "confirm_words": ["yes", "ok", "okay", "save", "correct", "right", "aama", "seri", "haan", "theek hai", "theek", "ha", "sahi"],
+  "reject_words": ["no", "cancel", "wrong", "venam", "vendam", "nahi", "galat", "nope", "delete"],
+  "undo_words": ["undo", "undo that", "revert", "take back", "go back"],
+  "explain_words": ["why", "explain", "how", "yen", "yenna", "kyun", "kaise"],
+  "who_to_pay_words": ["who should i pay", "who do i owe", "who to pay", "yaar pay", "kissko pay", "settle"],
+  "show_balance_words": ["show balances", "balances", "balance", "how much", "kitna", "evvalavu"],
+  "ratio_words": ["ratio", "in ratio", "shares", "proportion"],
+  "personal_words": ["personal", "my expense", "own expense"],
+  "mark_paid_words": ["paid me", "transferred", "sent money", "paisa bheja", "kaasu kuduthaan"],
+  "currency_markers": ["rs", "rs.", "rupees", "rupee", "inr"],
+  "category_keywords": {
+    "Food": ["food", "lunch", "dinner", "breakfast", "biryani", "dosa", "idli", "meals", "snack", "snacks", "pizza", "burger", "paneer", "chicken", "naan", "roti", "tea", "chai", "coffee", "kaapi", "juice", "soda", "lassi", "drink", "drinks"],
+    "Transport": ["auto", "cab", "uber", "ola", "taxi", "bus", "metro", "petrol", "diesel", "fuel", "parking", "toll"],
+    "Groceries": ["grocery", "groceries", "vegetables", "fruits", "milk", "eggs", "rice", "daal", "oil", "bread", "water"],
+    "Rent": ["rent", "pg", "hostel", "lease"],
+    "Bills": ["electricity", "wifi", "internet", "phone", "recharge", "gas", "water bill", "broadband"],
+    "Shopping": ["shopping", "clothes", "shoes", "amazon", "flipkart"],
+    "Health": ["medicine", "doctor", "hospital", "pharmacy", "medical", "clinic"],
+    "Entertainment": ["movie", "movies", "netflix", "tickets", "game", "games", "outing"],
+    "Travel": ["train", "flight", "hotel", "trip", "stay", "resort"],
+    "Education": ["books", "book", "course", "tuition", "fees", "exam"],
+    "Other": []
+  }
+}
