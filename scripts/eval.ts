@@ -8,6 +8,7 @@ import fs from 'fs';
 import path from 'path';
 import { normalise, convertNumberWords, parse } from '../src/parser/index';
 import { computeShares } from '../src/engine/index';
+import { createProviderByName, listConfiguredSttProviders, type SttLanguage } from '../server/stt';
 import type { GroupMember } from '../src/types';
 
 interface FixtureCase {
@@ -103,7 +104,73 @@ function evalSuite(label: string, cases: FixtureCase[], enforceThreshold: boolea
   return 0;
 }
 
-function run(): void {
+interface AudioFixtureCase {
+  id: string;
+  audio_file: string;
+  language: SttLanguage;
+  expected_text?: string;
+  expected_amounts?: number[];
+  expected_names?: string[];
+  expected_keywords?: string[];
+  members?: string[];
+}
+
+async function evalAudioCases(): Promise<void> {
+  const audioCasesPath = path.resolve('tests/fixtures/real/audio-cases.json');
+  if (!fs.existsSync(audioCasesPath)) return;
+
+  const cases = JSON.parse(fs.readFileSync(audioCasesPath, 'utf8')) as AudioFixtureCase[];
+  const providers = listConfiguredSttProviders();
+  if (cases.length === 0 || providers.length === 0) return;
+
+  console.log(`\n=== Saved Audio Bake-Off (${cases.length} clips x ${providers.length} providers) ===`);
+  const matrix: Record<string, Record<string, { amt: number; name: number; kw: number; total: number }>> = {};
+
+  for (const pName of providers) {
+    const provider = createProviderByName(pName);
+    if (!provider) continue;
+    matrix[pName] = {};
+
+    for (const c of cases) {
+      const audioPath = path.resolve('tests/fixtures/real/audio', c.audio_file);
+      if (!fs.existsSync(audioPath)) continue;
+
+      if (!matrix[pName][c.language]) {
+        matrix[pName][c.language] = { amt: 0, name: 0, kw: 0, total: 0 };
+      }
+      matrix[pName][c.language].total += 1;
+
+      try {
+        const buf = fs.readFileSync(audioPath);
+        const mime = c.audio_file.endsWith('.wav') ? 'audio/wav' : 'audio/webm';
+        const res = await provider.transcribe(buf, mime, c.language, undefined, c.members || []);
+        const norm = convertNumberWords(normalise(res.transcript));
+
+        const amtOk = (c.expected_amounts || []).every((a) => norm.includes(String(a)));
+        const nameOk = (c.expected_names || []).every((n) => norm.includes(n.toLowerCase()));
+        const kwOk = (c.expected_keywords || []).every((k) => norm.includes(k.toLowerCase()));
+
+        if (amtOk) matrix[pName][c.language].amt += 1;
+        if (nameOk) matrix[pName][c.language].name += 1;
+        if (kwOk) matrix[pName][c.language].kw += 1;
+      } catch (err) {
+        console.log(`[ERR] ${pName} on ${c.id}: ${err instanceof Error ? err.message : 'failed'}`);
+      }
+    }
+  }
+
+  console.log('\n--- Provider-by-Language Accuracy (Amounts / Names / Keywords) ---');
+  for (const [prov, langs] of Object.entries(matrix)) {
+    for (const [lang, st] of Object.entries(langs)) {
+      if (st.total === 0) continue;
+      console.log(
+        `  ${prov.padEnd(14)} ${lang.padEnd(6)}: amt=${st.amt}/${st.total} names=${st.name}/${st.total} kw=${st.kw}/${st.total}`,
+      );
+    }
+  }
+}
+
+async function run(): Promise<void> {
   const synthPath = path.resolve('tests/fixtures/utterances.json');
   const synthCases = JSON.parse(fs.readFileSync(synthPath, 'utf8')) as FixtureCase[];
   const synthExit = evalSuite('Synthetic Fixtures (Rule Parser)', synthCases, true);
@@ -114,6 +181,8 @@ function run(): void {
     // Real messy speech requires LLM for full accuracy; report separately without failing offline CI
     evalSuite('Real-Speech Fixtures (Rule Baseline)', realCases, false);
   }
+
+  await evalAudioCases();
 
   if (synthExit !== 0) {
     process.exit(1);

@@ -78,8 +78,24 @@ cp .env.example .env
 | `LLM_STAGE_A_MODEL` | Fast model for Stage A transcript cleanup (8s timeout) | Falls back to `LLM_MODEL` |
 | `LLM_STAGE_B_MODEL` | Stronger model for Stage B `SplitProgram` parsing (20s timeout) | Falls back to `LLM_MODEL` |
 | `LLM_VISION_MODEL` | Vision model for `POST /api/parse-receipt` | Falls back to `LLM_MODEL` |
-| `STT_PROVIDER` | Server speech-to-text provider: `gemini`, `sarvam`, or `browser` | `browser` (Web Speech API) |
-| `SARVAM_API_KEY` | Sarvam AI subscription key (`saaras:v4`, 30s sync REST limit; `/api/tts` stubbed) | Falls back to `browser` / `"key not set"` |
+| `STT_PROVIDER` | Server speech-to-text provider: `sarvam`, `gemini`, `elevenlabs`, `indicconformer`, or `browser` | `browser` (Web Speech API) |
+| `STT_PROVIDER_TA` / `STT_PROVIDER_HI` | Optional per-language STT provider override for Tamil / Hindi | Falls back to `STT_PROVIDER` |
+| `STT_CONSENSUS` | Set `true` to run 2 configured STT providers and reconcile via Stage A | `false` |
+| `SARVAM_API_KEY` | Sarvam AI subscription key (`saaras:v4`, 30s sync REST limit) | Falls back to `browser` / `"key not set"` |
+| `SARVAM_MODE` | Sarvam `saaras:v4` mode: `codemix`, `transcribe`, `translate`, `verbatim`, `translit` | `codemix` |
+| `ELEVENLABS_API_KEY` | ElevenLabs Speech-to-Text API key | Skipped if unset |
+| `ELEVENLABS_STT_MODEL` | ElevenLabs model ID (`scribe_v3` or `scribe_v2`) | `scribe_v3` |
+| `STT_GEMINI_MODEL` | Gemini model used specifically for audio transcription | Falls back to `LLM_MODEL` |
+| `INDICCONFORMER_URL` | URL of optional local IndicConformer service (`http://stt-local:8000`) | Not required |
+
+### Optional Local IndicConformer STT Service
+To run `ai4bharat/indic-conformer-600m-multilingual` locally alongside SplitVoice:
+```bash
+docker compose --profile local-stt up --build
+```
+- **Image size:** ~3.5 GB (PyTorch + Transformers + model weights downloaded on first run).
+- **CPU latency:** ~2–6 seconds per 5–10 second audio clip on modern x86_64 CPUs.
+- The main `app` service does **not** depend on `stt-local` and starts normally with `docker compose up` and no `.env`.
 
 ---
 

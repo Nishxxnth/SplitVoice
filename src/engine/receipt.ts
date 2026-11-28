@@ -1,14 +1,22 @@
 /**
- * Receipt allocation — split itemized receipts among members with proportional taxes,
- * service charge, tip, and discount.
+ * Receipt allocation — split itemized receipts among members with quantity/unit/share modes
+ * and proportional taxes, service charge, tip, and discount.
  */
 
-import type { Receipt } from '../types';
+import type { Receipt, ReceiptItem } from '../types';
 import { largestRemainder } from './money';
 
+export function getItemLineTotalPaise(item: ReceiptItem): number {
+  return item.line_total_paise ?? item.amount_paise;
+}
+
+export function getItemQty(item: ReceiptItem): number {
+  return item.qty ?? item.quantity ?? 1;
+}
+
 /**
- * Allocate receipt items to members, then distribute taxes + service_charge + tip - discount
- * proportionally to each member's item subtotal.
+ * Allocate receipt items to members using equal, units, or shares mode,
+ * then distribute taxes + service_charge + tip - discount proportionally.
  */
 export function allocateReceipt(
   receipt: Receipt,
@@ -20,14 +28,78 @@ export function allocateReceipt(
   }
 
   for (const item of receipt.items) {
+    const totalItemPaise = getItemLineTotalPaise(item);
+    const mode = item.assignment_mode || 'equal';
+
+    if (mode === 'units' && item.unit_assignments && Object.keys(item.unit_assignments).length > 0) {
+      const qty = Math.max(1, getItemQty(item));
+      const entries = Object.entries(item.unit_assignments).filter(([, u]) => u > 0);
+      const assignedUnits = entries.reduce((s, [, u]) => s + u, 0);
+
+      if (assignedUnits > qty) {
+        throw new Error(`Assigned units (${assignedUnits}) exceed item quantity (${qty}) for ${item.name}`);
+      }
+
+      const remainingUnits = qty - assignedUnits;
+      if (remainingUnits === 0) {
+        const shares = largestRemainder(
+          totalItemPaise,
+          entries.map(([, u]) => u),
+        );
+        entries.forEach(([member], i) => {
+          itemSubtotals[member] = (itemSubtotals[member] ?? 0) + shares[i];
+        });
+      } else {
+        // Assign proportional shares to explicitly assigned units, split remaining units equally among unassigned (or all) members
+        const assignedSet = new Set(entries.map(([m]) => m));
+        const unassigned = members.filter((m) => !assignedSet.has(m));
+        const remainderPool = unassigned.length > 0 ? unassigned : members;
+
+        const weights: Array<{ member: string; weight: number }> = entries.map(([m, u]) => ({
+          member: m,
+          weight: u * remainderPool.length,
+        }));
+        for (const m of remainderPool) {
+          const existing = weights.find((w) => w.member === m);
+          if (existing) {
+            existing.weight += remainingUnits;
+          } else {
+            weights.push({ member: m, weight: remainingUnits });
+          }
+        }
+
+        const shares = largestRemainder(
+          totalItemPaise,
+          weights.map((w) => w.weight),
+        );
+        weights.forEach((w, i) => {
+          itemSubtotals[w.member] = (itemSubtotals[w.member] ?? 0) + shares[i];
+        });
+      }
+      continue;
+    }
+
+    if (mode === 'shares' && item.share_weights && Object.keys(item.share_weights).length > 0) {
+      const entries = Object.entries(item.share_weights).filter(([, w]) => w > 0);
+      if (entries.length > 0) {
+        const shares = largestRemainder(
+          totalItemPaise,
+          entries.map(([, w]) => w),
+        );
+        entries.forEach(([member], i) => {
+          itemSubtotals[member] = (itemSubtotals[member] ?? 0) + shares[i];
+        });
+        continue;
+      }
+    }
+
+    // Default: equal among assigned_to (or all members)
     const assignees =
       item.assigned_to && item.assigned_to.length > 0
         ? item.assigned_to
         : members;
 
-    const totalItemPaise = item.amount_paise;
     const shares = largestRemainder(totalItemPaise, assignees.map(() => 1));
-
     assignees.forEach((member, i) => {
       itemSubtotals[member] = (itemSubtotals[member] ?? 0) + shares[i];
     });
@@ -48,7 +120,6 @@ export function allocateReceipt(
   } else if (netExtras > 0) {
     extraShares = largestRemainder(netExtras, proportions);
   } else {
-    // Negative net extras (e.g. discount > taxes): distribute magnitude and negate
     extraShares = largestRemainder(-netExtras, proportions).map((v) => -v);
   }
 
@@ -68,7 +139,7 @@ export function validateReceipt(
   receipt: Receipt,
   tolerancePaise = 100,
 ): { valid: boolean; computed_paise: number; diff_paise: number; message?: string } {
-  const itemsTotal = receipt.items.reduce((sum, item) => sum + item.amount_paise, 0);
+  const itemsTotal = receipt.items.reduce((sum, item) => sum + getItemLineTotalPaise(item), 0);
   const taxTotal = receipt.taxes.reduce((sum, tax) => sum + tax.amount_paise, 0);
   const serviceCharge = receipt.service_charge_paise ?? 0;
   const tip = receipt.tip_paise ?? 0;
@@ -97,10 +168,42 @@ export function getSampleReceipt(): Receipt {
   return {
     merchant: 'Spice Garden Demo',
     items: [
-      { name: 'Paneer Butter Masala', amount_paise: 30000, quantity: 1 },
-      { name: 'Chicken Biryani', amount_paise: 40000, quantity: 1 },
-      { name: 'Butter Naan', amount_paise: 20000, quantity: 4 },
-      { name: 'Lime Soda', amount_paise: 24000, quantity: 4 },
+      {
+        id: 'item-1',
+        name: 'Paneer Butter Masala',
+        amount_paise: 30000,
+        quantity: 1,
+        qty: 1,
+        unit_price_paise: 30000,
+        line_total_paise: 30000,
+      },
+      {
+        id: 'item-2',
+        name: 'Chicken Biryani',
+        amount_paise: 40000,
+        quantity: 1,
+        qty: 1,
+        unit_price_paise: 40000,
+        line_total_paise: 40000,
+      },
+      {
+        id: 'item-3',
+        name: 'Butter Naan',
+        amount_paise: 20000,
+        quantity: 4,
+        qty: 4,
+        unit_price_paise: 5000,
+        line_total_paise: 20000,
+      },
+      {
+        id: 'item-4',
+        name: 'Lime Soda',
+        amount_paise: 24000,
+        quantity: 4,
+        qty: 4,
+        unit_price_paise: 6000,
+        line_total_paise: 24000,
+      },
     ],
     taxes: [
       { name: 'GST', rate_percent: 5, amount_paise: 5700 },

@@ -7,3 +7,5 @@ export * from './explain';
 export * from './receipt';
 export * from './eventlog';
 export * from './groups';
+export * from './contacts';
+export * from './vendors';

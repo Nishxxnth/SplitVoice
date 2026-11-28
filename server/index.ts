@@ -2,7 +2,13 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { z } from 'zod';
-import { selectSttProvider, type SttLanguage } from './stt.js';
+import {
+  createProviderByName,
+  listConfiguredSttProviders,
+  SARVAM_MODES,
+  selectSttProvider,
+  type SttLanguage,
+} from './stt.js';
 
 // Load .env if present (without overriding existing environment variables)
 try {
@@ -211,20 +217,93 @@ app.get('/api/health', (_req, res) => {
     vision_configured: !!(process.env.LLM_API_KEY && (process.env.LLM_VISION_MODEL || process.env.LLM_MODEL)),
     sarvam_configured: !!process.env.SARVAM_API_KEY,
     stt_provider: stt.mode,
+    stt_providers: listConfiguredSttProviders(),
+    stt_consensus: process.env.STT_CONSENSUS === 'true',
   });
 });
 
 // ====== POST /api/transcribe ======
 const transcribeReqSchema = z.object({
   audioBase64: z.string().min(1),
-  mimeType: z.string().optional().default('audio/webm'),
+  mimeType: z.string().optional().default('audio/wav'),
   language: z.enum(['auto', 'ta', 'hi', 'en']).optional().default('auto'),
   durationSeconds: z.number().nonnegative().optional(),
   members: z.array(z.string()).optional().default([]),
 });
 
 app.post('/api/transcribe', async (req, res) => {
-  const selection = selectSttProvider();
+  const parsed = transcribeReqSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid audio payload', details: parsed.error.issues });
+    return;
+  }
+
+  const { audioBase64, mimeType, language, durationSeconds, members } = parsed.data;
+  const audioBuffer = Buffer.from(audioBase64, 'base64');
+  const sttLang = language as SttLanguage;
+
+  // Multi-STT Consensus mode: run all configured providers in parallel and reconcile via Stage A
+  const configuredNames = listConfiguredSttProviders();
+  if (process.env.STT_CONSENSUS === 'true' && configuredNames.length >= 2 && process.env.LLM_API_KEY) {
+    const activeProviders = configuredNames
+      .map((n) => ({ name: n, instance: createProviderByName(n) }))
+      .filter((x): x is { name: string; instance: NonNullable<ReturnType<typeof createProviderByName>> } => Boolean(x.instance));
+
+    if (activeProviders.length >= 2) {
+      try {
+        const settled = await Promise.allSettled(
+          activeProviders.map((p) =>
+            p.instance.transcribe(audioBuffer, mimeType, sttLang, durationSeconds, members),
+          ),
+        );
+        const candidates = settled
+          .map((s, idx) => ({
+            provider: activeProviders[idx].name,
+            transcript: s.status === 'fulfilled' ? s.value.transcript : '',
+          }))
+          .filter((c) => Boolean(c.transcript));
+
+        if (candidates.length >= 2) {
+          const stageAModel = process.env.LLM_STAGE_A_MODEL || process.env.LLM_MODEL;
+          const candidateLines = candidates
+            .map((c) => `- ${c.provider}: "${c.transcript}"`)
+            .join('\n');
+          const reconcilePrompt = `Compare these candidate speech-to-text transcripts of an Indian expense utterance.
+Group members/contacts: ${members.join(', ')}
+Candidates:
+${candidateLines}
+Pick or merge the most accurate wording using expense context and member names. Fix Tamil/Tanglish/Hindi STT mistakes (especially numbers, currencies, and names). Keep English finance keywords in Latin script. Never invent amounts or people.
+Return ONLY valid JSON: {"cleaned_transcript": string, "english_restatement": string, "chosen_provider": string, "uncertain_words": string[]}`;
+          const raw = await callLLMText(reconcilePrompt, 'Reconcile now.', stageAModel, STAGE_A_TIMEOUT_MS);
+          const match = raw.match(/\{[\s\S]*\}/);
+          if (match) {
+            const parsedConsensus = JSON.parse(match[0]) as {
+              cleaned_transcript?: string;
+              english_restatement?: string;
+              chosen_provider?: string;
+              uncertain_words?: string[];
+            };
+            console.log(`[STT-CONSENSUS] providers=${candidates.map((c) => c.provider).join('+')} chosen=${parsedConsensus.chosen_provider || 'merged'} language=${language}`);
+            res.json({
+              transcript: parsedConsensus.cleaned_transcript || candidates[0].transcript,
+              cleaned_transcript: parsedConsensus.cleaned_transcript,
+              english_restatement: parsedConsensus.english_restatement,
+              chosen_provider: parsedConsensus.chosen_provider,
+              detected_language: language,
+              provider: `consensus(${candidates.map((c) => c.provider).join('+')})`,
+              alternate_transcripts: candidates,
+              uncertain_words: parsedConsensus.uncertain_words || [],
+            });
+            return;
+          }
+        }
+      } catch {
+        // Fall through to primary single provider
+      }
+    }
+  }
+
+  const selection = selectSttProvider(sttLang);
   if (!selection.provider) {
     res.status(501).json({
       error: selection.reason || 'STT key not set',
@@ -234,20 +313,11 @@ app.post('/api/transcribe', async (req, res) => {
     return;
   }
 
-  const parsed = transcribeReqSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid audio payload', details: parsed.error.issues });
-    return;
-  }
-
-  const { audioBase64, mimeType, language, durationSeconds, members } = parsed.data;
-  const audioBuffer = Buffer.from(audioBase64, 'base64');
-
   try {
     const result = await selection.provider.transcribe(
       audioBuffer,
       mimeType,
-      language as SttLanguage,
+      sttLang,
       durationSeconds,
       members,
     );
@@ -262,6 +332,128 @@ app.post('/api/transcribe', async (req, res) => {
   }
 });
 
+// ====== POST /api/transcribe-compare ======
+app.post('/api/transcribe-compare', async (req, res) => {
+  const parsed = transcribeReqSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid audio payload' });
+    return;
+  }
+
+  const { audioBase64, mimeType, language, durationSeconds, members } = parsed.data;
+  const audioBuffer = Buffer.from(audioBase64, 'base64');
+  const sttLang = language as SttLanguage;
+
+  const jobs: Array<{ label: string; provider: string; mode?: string; run: () => Promise<{ transcript: string; detected_language: string }> }> = [];
+
+  for (const name of listConfiguredSttProviders()) {
+    const p = createProviderByName(name);
+    if (!p) continue;
+    if (name === 'sarvam') {
+      for (const mode of SARVAM_MODES) {
+        jobs.push({
+          label: `sarvam (${mode})`,
+          provider: 'sarvam',
+          mode,
+          run: () => p.transcribe(audioBuffer, mimeType, sttLang, durationSeconds, members, { mode }),
+        });
+      }
+    } else {
+      jobs.push({
+        label: name,
+        provider: name,
+        run: () => p.transcribe(audioBuffer, mimeType, sttLang, durationSeconds, members),
+      });
+    }
+  }
+
+  if (jobs.length === 0) {
+    res.status(501).json({ error: 'No server STT providers configured', results: [] });
+    return;
+  }
+
+  const results = await Promise.all(
+    jobs.map(async (job) => {
+      const start = Date.now();
+      try {
+        const out = await job.run();
+        return {
+          label: job.label,
+          provider: job.provider,
+          mode: job.mode,
+          transcript: out.transcript,
+          detected_language: out.detected_language,
+          latency_ms: Date.now() - start,
+        };
+      } catch (err: unknown) {
+        return {
+          label: job.label,
+          provider: job.provider,
+          mode: job.mode,
+          transcript: '',
+          detected_language: sttLang,
+          latency_ms: Date.now() - start,
+          error: err instanceof Error ? err.message : 'Failed',
+        };
+      }
+    }),
+  );
+
+  res.json({ results });
+});
+
+// ====== POST /api/save-test-case ======
+app.post('/api/save-test-case', (req, res) => {
+  try {
+    const {
+      audioBase64,
+      mimeType = 'audio/wav',
+      language = 'ta',
+      expected_text = '',
+      expected_amounts = [],
+      expected_names = [],
+      expected_keywords = [],
+      members = ['You', 'Karthik', 'Arun', 'Priya'],
+    } = req.body || {};
+
+    if (!audioBase64) {
+      res.status(400).json({ error: 'audioBase64 is required' });
+      return;
+    }
+
+    const audioDir = path.resolve('tests/fixtures/real/audio');
+    if (!fs.existsSync(audioDir)) {
+      fs.mkdirSync(audioDir, { recursive: true });
+    }
+
+    const ext = String(mimeType).includes('wav') ? 'wav' : 'webm';
+    const id = `real-audio-${Date.now()}`;
+    const audioFileName = `${id}.${ext}`;
+    fs.writeFileSync(path.join(audioDir, audioFileName), Buffer.from(audioBase64, 'base64'));
+
+    const casesPath = path.resolve('tests/fixtures/real/audio-cases.json');
+    const existing = fs.existsSync(casesPath)
+      ? JSON.parse(fs.readFileSync(casesPath, 'utf8'))
+      : [];
+
+    const entry = {
+      id,
+      audio_file: audioFileName,
+      language,
+      expected_text,
+      expected_amounts,
+      expected_names,
+      expected_keywords,
+      members,
+    };
+    existing.push(entry);
+    fs.writeFileSync(casesPath, JSON.stringify(existing, null, 2), 'utf8');
+    res.json({ saved: true, entry });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save test case' });
+  }
+});
+
 // ====== POST /api/parse ======
 const parseRequestSchema = z.object({
   transcript: z.string().min(1),
@@ -271,6 +463,7 @@ const parseRequestSchema = z.object({
     z.array(z.string()),
     z.array(z.object({ name: z.string(), aliases: z.array(z.string()).default([]) })),
   ]),
+  contacts: z.array(z.object({ name: z.string(), aliases: z.array(z.string()).default([]), role: z.string().optional() })).optional().default([]),
   today: z.string().optional(),
 });
 
@@ -305,13 +498,16 @@ const llmResponseSchema = z.object({
   intent: z.enum([
     'add_expense', 'personal_expense', 'undo', 'edit_share', 'explain',
     'who_to_pay', 'show_balances', 'mark_paid', 'confirm', 'reject',
-    'create_group', 'add_member', 'remove_member', 'switch_group', 'list_members', 'unknown',
+    'create_group', 'add_member', 'remove_member', 'switch_group', 'list_members', 'add_contact', 'pay_vendor', 'unknown',
   ]),
   entries: z.array(llmEntrySchema).default([]),
   confidence: z.number().min(0).max(1),
   ambiguities: z.array(z.string()).default([]),
   group_name: z.string().optional(),
   member_names: z.array(z.string()).optional(),
+  contact_name: z.string().optional(),
+  contact_role: z.enum(['person', 'vendor']).optional(),
+  vendor_name: z.string().optional(),
 });
 
 app.post('/api/parse', async (req, res) => {
@@ -486,6 +682,7 @@ const receiptSchema = z.object({
     z.object({
       name: z.string().min(1),
       qty: z.number().positive().default(1),
+      unit_price_rupees: z.number().nonnegative().optional(),
       line_total_rupees: z.number().nonnegative(),
     }),
   ),
@@ -510,12 +707,12 @@ app.post('/api/parse-receipt', async (req, res) => {
     return;
   }
 
-  const prompt = `Extract all line items, taxes, service charge, tip, discount, and total from this receipt image.
+  const prompt = `Extract all line items (including quantity, unit price, and line total), taxes, service charge, tip, discount, and total from this receipt image.
 Return ONLY valid JSON:
 {
   "merchant": string,
   "date": string,
-  "items": [{"name": string, "qty": number, "line_total_rupees": number}],
+  "items": [{"name": string, "qty": number, "unit_price_rupees": number, "line_total_rupees": number}],
   "subtotal": number,
   "taxes": [{"name": string, "amount": number}],
   "service_charge": number,
@@ -544,7 +741,7 @@ Return ONLY valid JSON:
 // ====== POST /api/assign-items ======
 const assignReqSchema = z.object({
   utterance: z.string().min(1),
-  items: z.array(z.object({ index: z.number().int().nonnegative(), name: z.string() })),
+  items: z.array(z.object({ index: z.number().int().nonnegative(), name: z.string(), qty: z.number().optional() })),
   members: z.array(z.string().min(1)),
 });
 
@@ -552,7 +749,10 @@ const assignResSchema = z.object({
   assignments: z.array(
     z.object({
       item_index: z.number().int().nonnegative(),
-      members: z.union([z.array(z.string()), z.literal('all')]),
+      mode: z.enum(['equal', 'units', 'shares']).default('equal'),
+      members: z.union([z.array(z.string()), z.literal('all')]).default('all'),
+      units: z.record(z.number().nonnegative()).optional(),
+      weights: z.record(z.number().positive()).optional(),
     }),
   ),
   unresolved: z.array(z.string()).default([]),
@@ -574,10 +774,14 @@ app.post('/api/assign-items', async (req, res) => {
   const prompt = `Map the user's spoken assignment to receipt item indices and member names.
 Items: ${JSON.stringify(items)}
 Members: ${members.join(', ')}
-("I", "me" = "You")
+("I", "me" = "${members[0] || 'You'}")
+Support 3 modes per item:
+1. "equal": members list (or "all")
+2. "units": exact quantities eaten per member, e.g. {"${members[0] || 'You'}": 2, "Varun": 3}
+3. "shares": ratio weights, e.g. {"Manish": 1, "Rohit": 1}
 Return ONLY valid JSON:
 {
-  "assignments": [{"item_index": number, "members": string[] | "all"}],
+  "assignments": [{"item_index": number, "mode": "equal"|"units"|"shares", "members": string[] | "all", "units"?: {}, "weights"?: {}}],
   "unresolved": string[]
 }`;
 

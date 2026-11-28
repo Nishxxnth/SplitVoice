@@ -45,6 +45,8 @@ export type Intent =
   | 'remove_member'
   | 'switch_group'
   | 'list_members'
+  | 'add_contact'
+  | 'pay_vendor'
   | 'unknown';
 
 export type SplitRuleType = 'fraction' | 'percent' | 'exact' | 'shares' | 'equal_rest';
@@ -116,6 +118,10 @@ export interface ParseResult {
   // For group management intents
   group_name?: string;
   member_names?: string[];
+  // For contact & vendor intents
+  contact_name?: string;
+  contact_role?: 'person' | 'vendor';
+  vendor_name?: string;
   // Legacy / multiple personal expenses
   expenses?: Array<{
     description: string;
@@ -192,12 +198,51 @@ export interface SettlementEvent {
 
 export type AppEvent = ExpenseEvent | UndoEvent | SettlementEvent;
 
+// ====== Contacts & Profile ======
+export interface UserProfile {
+  name: string;
+  upiId?: string;
+}
+
+export interface Contact {
+  id: string;
+  name: string;
+  aliases: string[];
+  upiId?: string;
+  role: 'person' | 'vendor';
+}
+
+// ====== Vendor Running Tabs ======
+export interface VendorHistoryItem {
+  id: string;
+  timestamp: number;
+  type: 'charge' | 'payment';
+  description: string;
+  amount_paise: number;
+}
+
+export interface VendorTab {
+  vendorId: string;
+  vendorName: string;
+  balance_paise: number;
+  history: VendorHistoryItem[];
+}
+
 // ====== Receipt ======
+export type ReceiptAssignmentMode = 'equal' | 'units' | 'shares';
+
 export interface ReceiptItem {
+  id?: string;
   name: string;
   amount_paise: number;
   quantity: number;
+  qty?: number;
+  unit_price_paise?: number;
+  line_total_paise?: number;
   assigned_to?: string[];
+  assignment_mode?: ReceiptAssignmentMode;
+  unit_assignments?: Record<string, number>;
+  share_weights?: Record<string, number>;
 }
 
 export interface ReceiptTax {

@@ -65,17 +65,17 @@ export const SettleTab: React.FC<SettleTabProps> = ({
             <div className="transfer-actions">
               <button
                 type="button"
-                className="btn btn-sm btn-secondary"
+                className="btn btn-secondary"
                 onClick={() => setExpandedQr(isQrOpen ? null : idx)}
               >
                 {isQrOpen ? 'Hide UPI QR' : 'Show UPI QR'}
               </button>
-              <a href={upiUri} className="btn btn-sm btn-ghost">
-                UPI Link
+              <a href={upiUri} className="btn btn-primary">
+                Pay via UPI
               </a>
               <button
                 type="button"
-                className="btn btn-sm btn-primary"
+                className="btn btn-secondary"
                 onClick={() => onMarkPaid(t)}
               >
                 Mark Paid

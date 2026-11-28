@@ -1,6 +1,6 @@
 /**
  * recorder.ts — MediaRecorder wrapper with echoCancellation, noiseSuppression, autoGainControl,
- * low-level warning, silence-based chunk splitting for short-limit providers, and 3-min cap.
+ * 16 kHz mono WAV encoding (falling back to webm/opus), low-level warning, and silence chunking.
  */
 
 export interface RecordedAudio {
@@ -41,6 +41,76 @@ export function isMediaRecorderSupported(): boolean {
     Boolean(navigator.mediaDevices?.getUserMedia) &&
     typeof MediaRecorder !== 'undefined'
   );
+}
+
+/** Encode Float32 PCM samples at 16 kHz mono into a standard 16-bit WAV ArrayBuffer. */
+function encodePcmToWav16k(samples: Float32Array, sampleRate = 16000): ArrayBuffer {
+  const buffer = new ArrayBuffer(44 + samples.length * 2);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + samples.length * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); // Byte rate
+  view.setUint16(32, 2, true); // Block align
+  view.setUint16(34, 16, true); // Bits per sample
+  writeStr(36, 'data');
+  view.setUint32(40, samples.length * 2, true);
+
+  let offset = 44;
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    offset += 2;
+  }
+
+  return buffer;
+}
+
+function arrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function convertBlobTo16kMonoWav(blob: Blob): Promise<{ base64: string; mimeType: string }> {
+  if (typeof AudioContext === 'undefined' || typeof OfflineAudioContext === 'undefined') {
+    throw new Error('OfflineAudioContext unavailable');
+  }
+
+  const rawBuf = await blob.arrayBuffer();
+  const decodeCtx = new AudioContext();
+  try {
+    const decoded = await decodeCtx.decodeAudioData(rawBuf.slice(0));
+    const targetRate = 16000;
+    const targetLength = Math.max(1, Math.ceil(decoded.duration * targetRate));
+    const offline = new OfflineAudioContext(1, targetLength, targetRate);
+    const src = offline.createBufferSource();
+    src.buffer = decoded;
+    src.connect(offline.destination);
+    src.start(0);
+    const rendered = await offline.startRendering();
+    const pcm = rendered.getChannelData(0);
+    const wavBuf = encodePcmToWav16k(pcm, targetRate);
+    return { base64: arrayBufferToBase64(wavBuf), mimeType: 'audio/wav' };
+  } finally {
+    decodeCtx.close().catch(() => {});
+  }
 }
 
 export class AudioRecorder {
@@ -102,7 +172,6 @@ export class AudioRecorder {
         );
       }
 
-      // Split at silence if provider has a short clip limit (e.g. 25s for Sarvam)
       const chunkLimit = this.callbacks.chunkMaxSeconds ?? 0;
       if (
         chunkLimit > 0 &&
@@ -138,10 +207,21 @@ export class AudioRecorder {
     mr.onstop = async () => {
       const durationSeconds = Math.max(0.1, (Date.now() - this.chunkStartTime) / 1000);
       const blob = new Blob(this.chunks, { type: this.mimeType });
-      const base64 = await this.blobToBase64(blob);
+
+      let base64: string;
+      let outMime: string;
+      try {
+        const wav = await convertBlobTo16kMonoWav(blob);
+        base64 = wav.base64;
+        outMime = wav.mimeType;
+      } catch {
+        base64 = await this.blobToBase64(blob);
+        outMime = this.mimeType;
+      }
+
       const result: RecordedAudio = {
         base64,
-        mimeType: this.mimeType,
+        mimeType: outMime,
         durationSeconds,
       };
 

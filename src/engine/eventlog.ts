@@ -2,13 +2,14 @@
  * eventlog.ts — Append-only event log, people, and group persistence in localStorage.
  */
 
-import type { AppEvent, Group, Person, PersonalExpense } from '../types';
+import type { AppEvent, Group, Person, PersonalExpense, UserProfile } from '../types';
 
 const EVENTS_PREFIX = 'splitvoice_events_';
 const GROUPS_KEY = 'splitvoice_groups';
 const PEOPLE_KEY = 'splitvoice_people';
 const PERSONAL_KEY = 'splitvoice_personal';
 const USER_NAME_KEY = 'splitvoice_user_name';
+const USER_PROFILE_KEY = 'splitvoice_profile';
 
 function hasStorage(): boolean {
   return typeof localStorage !== 'undefined';
@@ -19,6 +20,28 @@ export function generateId(): string {
     return crypto.randomUUID();
   }
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function loadUserProfile(): UserProfile | null {
+  if (!hasStorage()) return null;
+  try {
+    const raw = localStorage.getItem(USER_PROFILE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as UserProfile;
+      if (parsed && parsed.name) return parsed;
+    }
+    const legacyName = localStorage.getItem(USER_NAME_KEY);
+    if (legacyName) return { name: legacyName };
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveUserProfile(profile: UserProfile): void {
+  if (!hasStorage()) return;
+  localStorage.setItem(USER_PROFILE_KEY, JSON.stringify(profile));
+  localStorage.setItem(USER_NAME_KEY, profile.name.trim());
 }
 
 export function loadUserName(): string {

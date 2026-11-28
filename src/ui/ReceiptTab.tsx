@@ -1,7 +1,19 @@
 import React, { useState } from 'react';
-import { allocateReceipt, getSampleReceipt, validateReceipt } from '../engine/receipt';
+import {
+  allocateReceipt,
+  getItemLineTotalPaise,
+  getItemQty,
+  getSampleReceipt,
+  validateReceipt,
+} from '../engine/receipt';
 import { formatPaise, toPaise } from '../engine/money';
-import type { GroupMember, Receipt, ReceiptItem, ReceiptItemBreakdown } from '../types';
+import type {
+  GroupMember,
+  Receipt,
+  ReceiptAssignmentMode,
+  ReceiptItem,
+  ReceiptItemBreakdown,
+} from '../types';
 
 interface ReceiptTabProps {
   members: GroupMember[];
@@ -65,6 +77,7 @@ export const ReceiptTab: React.FC<ReceiptTabProps> = ({
   const [uploading, setUploading] = useState<boolean>(false);
   const [receiptStatus, setReceiptStatus] = useState<string>('');
   const [newItemName, setNewItemName] = useState<string>('');
+  const [newItemQty, setNewItemQty] = useState<string>('1');
   const [newItemAmount, setNewItemAmount] = useState<string>('');
 
   const memberNames = members.map((m) => m.name);
@@ -77,12 +90,22 @@ export const ReceiptTab: React.FC<ReceiptTabProps> = ({
   const handleStartBlank = () => {
     setReceipt({
       merchant: 'Manual Bill',
-      items: [{ name: 'Item 1', amount_paise: 10000, quantity: 1 }],
+      items: [
+        {
+          id: 'item-1',
+          name: 'Chapati',
+          amount_paise: 18000,
+          quantity: 6,
+          qty: 6,
+          unit_price_paise: 3000,
+          line_total_paise: 18000,
+        },
+      ],
       taxes: [],
       service_charge_paise: 0,
       tip_paise: 0,
       discount_paise: 0,
-      total_paise: 10000,
+      total_paise: 18000,
     });
     setReceiptStatus('');
   };
@@ -111,11 +134,25 @@ export const ReceiptTab: React.FC<ReceiptTabProps> = ({
       const parsedReceipt: Receipt = {
         merchant: data.merchant || 'Uploaded Receipt',
         date: data.date || '',
-        items: (data.items || []).map((it: { name: string; qty?: number; line_total_rupees: number }) => ({
-          name: it.name,
-          quantity: it.qty || 1,
-          amount_paise: toPaise(it.line_total_rupees),
-        })),
+        items: (data.items || []).map(
+          (
+            it: { name: string; qty?: number; unit_price_rupees?: number; line_total_rupees: number },
+            idx: number,
+          ) => {
+            const qty = it.qty || 1;
+            const lineTotal = toPaise(it.line_total_rupees);
+            const unitPrice = it.unit_price_rupees !== undefined ? toPaise(it.unit_price_rupees) : Math.round(lineTotal / qty);
+            return {
+              id: `item-${idx + 1}`,
+              name: it.name,
+              quantity: qty,
+              qty,
+              unit_price_paise: unitPrice,
+              line_total_paise: lineTotal,
+              amount_paise: lineTotal,
+            };
+          },
+        ),
         taxes: (data.taxes || []).map((tx: { name: string; amount: number }) => ({
           name: tx.name,
           rate_percent: 0,
@@ -128,7 +165,11 @@ export const ReceiptTab: React.FC<ReceiptTabProps> = ({
         warnings: data.warnings || [],
       };
       setReceipt(parsedReceipt);
-      setReceiptStatus(parsedReceipt.warnings?.length ? parsedReceipt.warnings.join('; ') : 'Receipt extracted! Review & assign items below.');
+      setReceiptStatus(
+        parsedReceipt.warnings?.length
+          ? parsedReceipt.warnings.join('; ')
+          : 'Receipt extracted! Review & assign items below.',
+      );
     } catch (err) {
       setReceiptStatus(`Receipt upload failed: ${err instanceof Error ? err.message : 'Unknown error'}`);
     } finally {
@@ -161,14 +202,20 @@ export const ReceiptTab: React.FC<ReceiptTabProps> = ({
 
   const addItem = () => {
     if (!receipt || !newItemName.trim()) return;
-    const amt = parseFloat(newItemAmount) || 0;
+    const qty = Math.max(1, parseInt(newItemQty, 10) || 1);
+    const totalPaise = toPaise(parseFloat(newItemAmount) || 0);
     const newItem: ReceiptItem = {
+      id: `item-${receipt.items.length + 1}`,
       name: newItemName.trim(),
-      amount_paise: toPaise(amt),
-      quantity: 1,
+      amount_paise: totalPaise,
+      line_total_paise: totalPaise,
+      unit_price_paise: Math.round(totalPaise / qty),
+      quantity: qty,
+      qty,
     };
     setReceipt({ ...receipt, items: [...receipt.items, newItem] });
     setNewItemName('');
+    setNewItemQty('1');
     setNewItemAmount('');
   };
 
@@ -182,7 +229,11 @@ export const ReceiptTab: React.FC<ReceiptTabProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             utterance: phrase,
-            items: receipt.items.map((it, index) => ({ index, name: it.name })),
+            items: receipt.items.map((it, index) => ({
+              index,
+              name: it.name,
+              qty: getItemQty(it),
+            })),
             members: memberNames,
           }),
         });
@@ -193,16 +244,15 @@ export const ReceiptTab: React.FC<ReceiptTabProps> = ({
             if (nextItems[a.item_index]) {
               nextItems[a.item_index] = {
                 ...nextItems[a.item_index],
+                assignment_mode: a.mode || 'equal',
                 assigned_to: a.members === 'all' ? [...memberNames] : a.members,
+                unit_assignments: a.units,
+                share_weights: a.weights,
               };
             }
           }
           setReceipt({ ...receipt, items: nextItems });
-          if (data.unresolved?.length) {
-            setReceiptStatus(`Unresolved: ${data.unresolved.join(', ')}`);
-          } else {
-            setReceiptStatus('');
-          }
+          setReceiptStatus(data.unresolved?.length ? `Unresolved: ${data.unresolved.join(', ')}` : '');
           setAssignInput('');
           return;
         }
@@ -211,7 +261,6 @@ export const ReceiptTab: React.FC<ReceiptTabProps> = ({
       }
     }
 
-    // Local rule-based assignment (supports comma-separated clauses)
     const clauses = phrase.split(',').map((c) => c.trim()).filter(Boolean);
     const nextItems = [...receipt.items];
 
@@ -234,12 +283,21 @@ export const ReceiptTab: React.FC<ReceiptTabProps> = ({
       if (/\b(didn'?t have|not have|without|except)\b/i.test(lower) && mentionedMembers.length > 0) {
         nextItems[matchedItemIdx] = {
           ...nextItems[matchedItemIdx],
+          assignment_mode: 'equal',
           assigned_to: memberNames.filter((m) => !mentionedMembers.includes(m)),
         };
       } else if (/\beveryone\b/i.test(lower)) {
-        nextItems[matchedItemIdx] = { ...nextItems[matchedItemIdx], assigned_to: [...memberNames] };
+        nextItems[matchedItemIdx] = {
+          ...nextItems[matchedItemIdx],
+          assignment_mode: 'equal',
+          assigned_to: [...memberNames],
+        };
       } else if (mentionedMembers.length > 0) {
-        nextItems[matchedItemIdx] = { ...nextItems[matchedItemIdx], assigned_to: mentionedMembers };
+        nextItems[matchedItemIdx] = {
+          ...nextItems[matchedItemIdx],
+          assignment_mode: 'equal',
+          assigned_to: mentionedMembers,
+        };
       }
     }
 
@@ -281,7 +339,13 @@ export const ReceiptTab: React.FC<ReceiptTabProps> = ({
   }
 
   const validation = validateReceipt(receipt);
-  const allocation = allocateReceipt(receipt, memberNames);
+  let allocation: Record<string, number> = {};
+  let allocError = '';
+  try {
+    allocation = allocateReceipt(receipt, memberNames);
+  } catch (err) {
+    allocError = err instanceof Error ? err.message : 'Invalid unit assignment';
+  }
 
   return (
     <div className="receipt-container">
@@ -300,12 +364,13 @@ export const ReceiptTab: React.FC<ReceiptTabProps> = ({
             onChange={handleFileUpload}
           />
         </label>
-        <span className={`badge ${validation.valid ? 'badge-success' : 'badge-danger'}`}>
-          {validation.valid ? 'Checksum OK' : 'Mismatch'}
+        <span className={`badge ${validation.valid && !allocError ? 'badge-success' : 'badge-danger'}`}>
+          {validation.valid && !allocError ? 'Checksum OK' : 'Mismatch'}
         </span>
       </div>
 
       {receiptStatus && <div className="alert alert-info">{receiptStatus}</div>}
+      {allocError && <div className="alert alert-danger">{allocError}</div>}
 
       {!validation.valid && (
         <div className="alert alert-danger" role="alert">
@@ -314,21 +379,12 @@ export const ReceiptTab: React.FC<ReceiptTabProps> = ({
       )}
 
       <div className="card assign-bar">
-        <label className="assign-label">Assign by voice/text (or tap member chips):</label>
-        <div className="chip-row">
-          <button
-            type="button"
-            className="chip"
-            onClick={() => applyAssignmentPhrase("I didn't have the paneer, Arun and I shared the biryani, everyone had the naan")}
-          >
-            "I didn't have paneer, Arun & I biryani"
-          </button>
-        </div>
+        <label className="assign-label">Assign by voice/text (supports equal, units, or shares):</label>
         <div className="inline-form">
           <input
             type="text"
             className="input"
-            placeholder='e.g. "only Priya had lime soda"'
+            placeholder='e.g. "I ate 2 naan, Arun ate 2 naan"'
             value={assignInput}
             onChange={(e) => setAssignInput(e.target.value)}
             onKeyDown={(e) => {
@@ -347,9 +403,14 @@ export const ReceiptTab: React.FC<ReceiptTabProps> = ({
 
       <div className="receipt-items">
         {receipt.items.map((item, idx) => {
+          const qty = getItemQty(item);
+          const lineTotalPaise = getItemLineTotalPaise(item);
+          const unitPricePaise = item.unit_price_paise ?? Math.round(lineTotalPaise / Math.max(1, qty));
+          const mode = item.assignment_mode || 'equal';
           const assignees = item.assigned_to && item.assigned_to.length > 0 ? item.assigned_to : memberNames;
+
           return (
-            <div key={`${idx}-${item.name}`} className={`card receipt-item-card ${!validation.valid ? 'mismatch-border' : ''}`}>
+            <div key={item.id || `${idx}-${item.name}`} className={`card receipt-item-card ${!validation.valid ? 'mismatch-border' : ''}`}>
               <div className="inline-form">
                 <input
                   type="text"
@@ -360,11 +421,30 @@ export const ReceiptTab: React.FC<ReceiptTabProps> = ({
                 />
                 <input
                   type="number"
+                  min="1"
+                  className="input"
+                  style={{ maxWidth: 68 }}
+                  aria-label="Item qty"
+                  value={qty}
+                  onChange={(e) => {
+                    const nextQty = Math.max(1, parseInt(e.target.value, 10) || 1);
+                    updateItemField(idx, { qty: nextQty, quantity: nextQty });
+                  }}
+                />
+                <input
+                  type="number"
                   step="0.01"
                   className="input input-amount"
-                  aria-label="Item amount in rupees"
-                  value={(item.amount_paise / 100).toString()}
-                  onChange={(e) => updateItemField(idx, { amount_paise: toPaise(parseFloat(e.target.value) || 0) })}
+                  aria-label="Line total in rupees"
+                  value={(lineTotalPaise / 100).toString()}
+                  onChange={(e) => {
+                    const nextTotal = toPaise(parseFloat(e.target.value) || 0);
+                    updateItemField(idx, {
+                      amount_paise: nextTotal,
+                      line_total_paise: nextTotal,
+                      unit_price_paise: Math.round(nextTotal / Math.max(1, qty)),
+                    });
+                  }}
                 />
                 <button
                   type="button"
@@ -375,21 +455,89 @@ export const ReceiptTab: React.FC<ReceiptTabProps> = ({
                   ✕
                 </button>
               </div>
-              <div className="chip-row">
-                {memberNames.map((m) => {
-                  const active = assignees.includes(m);
-                  return (
-                    <button
-                      key={m}
-                      type="button"
-                      className={`chip ${active ? 'chip-active' : ''}`}
-                      onClick={() => toggleMemberOnItem(idx, m)}
-                    >
-                      {m}
-                    </button>
-                  );
-                })}
+
+              <div className="event-header">
+                <span className="hint">
+                  Qty: {qty} | Unit: {formatPaise(unitPricePaise)} | Total: {formatPaise(lineTotalPaise)}
+                </span>
+                <select
+                  aria-label={`Assignment mode for ${item.name}`}
+                  className="select-compact"
+                  value={mode}
+                  onChange={(e) => updateItemField(idx, { assignment_mode: e.target.value as ReceiptAssignmentMode })}
+                >
+                  <option value="equal">Equal</option>
+                  <option value="units">By Units</option>
+                  <option value="shares">By Ratio</option>
+                </select>
               </div>
+
+              {mode === 'equal' && (
+                <div className="chip-row">
+                  {memberNames.map((m) => {
+                    const active = assignees.includes(m);
+                    return (
+                      <button
+                        key={m}
+                        type="button"
+                        className={`chip ${active ? 'chip-active' : ''}`}
+                        onClick={() => toggleMemberOnItem(idx, m)}
+                      >
+                        {m}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {mode === 'units' && (
+                <div className="share-grid">
+                  {memberNames.map((m) => (
+                    <label key={m} className="share-box">
+                      <span>{m} (units)</span>
+                      <input
+                        type="number"
+                        min="0"
+                        max={qty}
+                        step="0.5"
+                        className="input"
+                        style={{ maxWidth: 72, minHeight: 34, padding: '4px 8px' }}
+                        value={item.unit_assignments?.[m] ?? 0}
+                        onChange={(e) => {
+                          const val = Math.max(0, parseFloat(e.target.value) || 0);
+                          updateItemField(idx, {
+                            unit_assignments: { ...(item.unit_assignments || {}), [m]: val },
+                          });
+                        }}
+                      />
+                    </label>
+                  ))}
+                </div>
+              )}
+
+              {mode === 'shares' && (
+                <div className="share-grid">
+                  {memberNames.map((m) => (
+                    <label key={m} className="share-box">
+                      <span>{m} (ratio)</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        className="input"
+                        style={{ maxWidth: 72, minHeight: 34, padding: '4px 8px' }}
+                        value={item.share_weights?.[m] ?? 1}
+                        onChange={(e) => {
+                          const val = Math.max(0, parseFloat(e.target.value) || 0);
+                          updateItemField(idx, {
+                            share_weights: { ...(item.share_weights || {}), [m]: val },
+                          });
+                        }}
+                      />
+                    </label>
+                  ))}
+                </div>
+              )}
             </div>
           );
         })}
@@ -402,6 +550,15 @@ export const ReceiptTab: React.FC<ReceiptTabProps> = ({
               placeholder="New item name"
               value={newItemName}
               onChange={(e) => setNewItemName(e.target.value)}
+            />
+            <input
+              type="number"
+              min="1"
+              className="input"
+              style={{ maxWidth: 68 }}
+              placeholder="Qty"
+              value={newItemQty}
+              onChange={(e) => setNewItemQty(e.target.value)}
             />
             <input
               type="number"
@@ -470,11 +627,11 @@ export const ReceiptTab: React.FC<ReceiptTabProps> = ({
           <button
             type="button"
             className="btn btn-primary"
-            disabled={!validation.valid}
+            disabled={!validation.valid || Boolean(allocError)}
             onClick={() => {
               const itemBreakdowns: ReceiptItemBreakdown[] = receipt.items.map((it) => ({
                 name: it.name,
-                amount_paise: it.amount_paise,
+                amount_paise: getItemLineTotalPaise(it),
                 assigned_to: it.assigned_to && it.assigned_to.length > 0 ? it.assigned_to : [...memberNames],
               }));
               onSaveAsExpense(

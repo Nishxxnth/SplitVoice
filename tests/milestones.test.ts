@@ -20,9 +20,14 @@ import {
   allocateReceipt,
   resolveSplitProgram,
   formatInterpretation,
+  upsertContact,
+  createGroupFromContacts,
+  recordVendorCharge,
+  recordVendorPayment,
+  matchVendorInText,
 } from '../src/engine/index';
 import { parse } from '../src/parser/index';
-import type { Group, Person, Receipt } from '../src/types';
+import type { Contact, Group, Person, PersonalExpense, Receipt, VendorTab } from '../src/types';
 
 // ====== Milestone 1: VoiceRecognizer state machine ======
 describe('Milestone 1: VoiceRecognizer continuous mic', () => {
@@ -322,5 +327,175 @@ describe('Ambiguity checks & SplitProgram resolver', () => {
 
     expect(formatInterpretation(200000, { You: 100000, Priya: 100000 }, ['Karthik'], 'ta-IN')).toContain('விலக்கப்பட்டது');
     expect(formatInterpretation(200000, { You: 100000, Priya: 100000 }, ['Karthik'], 'hi-IN')).toContain('शामिल नहीं');
+  });
+});
+
+// ====== Contacts, Vendor Tabs, Multi-STT & Quantity/Fractional Receipt ======
+describe('Contacts & Voice Group Creation', () => {
+  it('creates a group by voice pulling from saved Contacts and auto-adding missing ones', () => {
+    let contacts: Contact[] = [];
+    contacts = upsertContact({ name: 'Varun', aliases: ['Varu'], role: 'person' }, contacts).contacts;
+    contacts = upsertContact({ name: 'Manish', aliases: [], role: 'person' }, contacts).contacts;
+
+    const cmd = parse('Create a ledger for Goa and add Varun, Manish, Saswath, Rohit', []);
+    expect(cmd.intent).toBe('create_group');
+    expect(cmd.group_name).toBe('Goa');
+    expect(cmd.member_names).toEqual(['Varun', 'Manish', 'Saswath', 'Rohit']);
+
+    const res = createGroupFromContacts(
+      cmd.group_name!,
+      cmd.member_names!,
+      'You',
+      contacts,
+      [],
+      [],
+    );
+    expect(res.group.name).toBe('Goa');
+    expect(res.addedToContacts).toEqual(['Saswath', 'Rohit']);
+    expect(res.contacts.map((c) => c.name)).toEqual(['Varun', 'Manish', 'Saswath', 'Rohit']);
+    expect(getGroupMembers(res.group, res.people).map((m) => m.name)).toEqual([
+      'You',
+      'Varun',
+      'Manish',
+      'Saswath',
+      'Rohit',
+    ]);
+  });
+});
+
+describe('Personal Ledger Milkman Running Tabs', () => {
+  it('accumulates 3 daily entries and applies partial payment without duplicating personal expense', () => {
+    let tabs: VendorTab[] = [];
+    let personal: PersonalExpense[] = [];
+    const contacts: Contact[] = [
+      { id: 'c-milk', name: 'Milkman', aliases: ['Paal kaaran'], role: 'vendor' },
+    ];
+
+    const m1 = matchVendorInText('Milkman 60 rupees', contacts);
+    expect(m1?.vendorName).toBe('Milkman');
+
+    const r1 = recordVendorCharge('Milkman', 'c-milk', 'Milkman', 6000, 'Groceries', tabs, personal);
+    const r2 = recordVendorCharge('Milkman', 'c-milk', 'Paal kaaran', 5000, 'Groceries', r1.tabs, r1.personalExpenses);
+    const r3 = recordVendorCharge('Milkman', 'c-milk', 'Milkman', 6000, 'Groceries', r2.tabs, r2.personalExpenses);
+
+    expect(r3.personalExpenses).toHaveLength(3);
+    expect(r3.tabs[0].balance_paise).toBe(17000);
+
+    const payCmd = parse('Paid milkman 100', [], 'You', true);
+    expect(payCmd.intent).toBe('pay_vendor');
+    expect(payCmd.paid_amount_paise).toBe(10000);
+
+    const paid = recordVendorPayment('milkman', payCmd.paid_amount_paise, r3.tabs);
+    expect(paid).not.toBeNull();
+    expect(paid!.tabs[0].balance_paise).toBe(7000);
+    // Personal expenses count stays 3 (no duplicate expense on payment)
+    expect(r3.personalExpenses).toHaveLength(3);
+  });
+});
+
+describe('Quantity + Fractional Receipt Splitting', () => {
+  it('allocates 6 chapatis (2 You, 3 Varun, 1 remaining split) + Paneer Tikka 50/50 Manish & Rohit + 5% GST', () => {
+    const members = ['You', 'Varun', 'Manish', 'Rohit'];
+    const receipt: Receipt = {
+      items: [
+        {
+          id: 'chapati',
+          name: 'Chapati',
+          amount_paise: 18000,
+          quantity: 6,
+          qty: 6,
+          unit_price_paise: 3000,
+          line_total_paise: 18000,
+          assignment_mode: 'units',
+          unit_assignments: { You: 2, Varun: 3 },
+        },
+        {
+          id: 'paneer',
+          name: 'Paneer Tikka',
+          amount_paise: 36000,
+          quantity: 1,
+          qty: 1,
+          unit_price_paise: 36000,
+          line_total_paise: 36000,
+          assignment_mode: 'shares',
+          share_weights: { Manish: 1, Rohit: 1 },
+        },
+      ],
+      taxes: [{ name: 'GST', rate_percent: 5, amount_paise: 2700 }],
+      total_paise: 56700,
+    };
+
+    expect(validateReceipt(receipt).valid).toBe(true);
+    const shares = allocateReceipt(receipt, members);
+
+    // Exact sum invariant
+    const totalAllocated = Object.values(shares).reduce((a, b) => a + b, 0);
+    expect(totalAllocated).toBe(56700);
+
+    // Unassigned members (Manish, Rohit) split the remaining 1 chapati (₹15 each):
+    // You = 2 chapatis (60) + 5% GST (3.00) = 63.00 (6300p)
+    // Varun = 3 chapatis (90) + 5% GST (4.50) = 94.50 (9450p)
+    // Manish = 0.5 chapati (15) + 180 paneer = 195 + 5% GST (9.75) = 204.75 (20475p)
+    // Rohit = 0.5 chapati (15) + 180 paneer = 195 + 5% GST (9.75) = 204.75 (20475p)
+    expect(shares).toEqual({
+      You: 6300,
+      Varun: 9450,
+      Manish: 20475,
+      Rohit: 20475,
+    });
+  });
+});
+
+describe('Multi-STT Stage A Reconciliation (mocked)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reconciles noisy Tamil STT output into cleaned transcript & SplitProgram', async () => {
+    const members = [
+      { name: 'You', aliases: [], upi_id: 'you@demo.upi' },
+      { name: 'Arun', aliases: [], upi_id: 'arun@demo.upi' },
+      { name: 'Karthik', aliases: ['Machi'], upi_id: 'karthik@demo.upi' },
+    ];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          intent: 'add_expense',
+          cleaned_transcript: 'அருண் 1000 rupees pay பண்ணான், கார்த்திக் skip',
+          english_restatement: 'Arun paid 1000 rupees, exclude Karthik, split equally',
+          entries: [
+            {
+              description: 'Expense',
+              category: 'Other',
+              total_rupees: 1000,
+              payers: [{ member: 'Arun', amount_rupees: 'all' }],
+              participants: ['You', 'Arun'],
+              exclusions: ['Karthik'],
+              split_rules: [{ type: 'equal_rest' }],
+              ambiguities: [],
+              confidence: 0.94,
+            },
+          ],
+          confidence: 0.94,
+          ambiguities: [],
+        }),
+      }),
+    );
+
+    const res = await parseUtterance(
+      'அருண் 1000 ரூபா பே பண்ணான் கார்த்திக் ஸ்லிப்',
+      members,
+      'ta-IN',
+      false,
+      true,
+    );
+    expect(res.source).toBe('llm');
+    expect(res.result.cleaned_transcript).toContain('skip');
+    expect(res.result.payers).toEqual([{ member: 'Arun', amount_paise: 100000 }]);
+    expect(res.result.exclusions).toEqual(['Karthik']);
   });
 });

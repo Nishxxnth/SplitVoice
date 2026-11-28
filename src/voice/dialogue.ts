@@ -47,7 +47,7 @@ const llmResponseSchema = z.object({
   intent: z.enum([
     'add_expense', 'personal_expense', 'undo', 'edit_share', 'explain',
     'who_to_pay', 'show_balances', 'mark_paid', 'confirm', 'reject',
-    'create_group', 'add_member', 'remove_member', 'switch_group', 'list_members', 'unknown',
+    'create_group', 'add_member', 'remove_member', 'switch_group', 'list_members', 'add_contact', 'pay_vendor', 'unknown',
   ]),
   entries: z.array(llmEntrySchema).default([]),
   confidence: z.number().min(0).max(1),
@@ -56,6 +56,9 @@ const llmResponseSchema = z.object({
   english_restatement: z.string().optional(),
   group_name: z.string().optional(),
   member_names: z.array(z.string()).optional(),
+  contact_name: z.string().optional(),
+  contact_role: z.enum(['person', 'vendor']).optional(),
+  vendor_name: z.string().optional(),
 });
 
 export interface ParseWithLLMResult {
@@ -163,6 +166,9 @@ export async function parseUtterance(
             english_restatement: data.english_restatement,
             group_name: data.group_name,
             member_names: data.member_names,
+            contact_name: data.contact_name,
+            contact_role: data.contact_role,
+            vendor_name: data.vendor_name,
             expenses: entries.map((e) => ({
               description: e.description,
               total_paise: e.amount_paise,

@@ -5,3 +5,9 @@ services:
       - "3000:3000"
     environment:
       - NODE_ENV=production
+
+  stt-local:
+    profiles: ["local-stt"]
+    build: ./stt-local
+    ports:
+      - "8000:8000"

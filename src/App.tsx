@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   EXPENSE_CATEGORIES,
   type AppEvent,
+  type Contact,
   type DialogueState,
   type ExpenseCategory,
   type ExpenseEvent,
@@ -15,6 +16,8 @@ import {
   type SplitType,
   type Transfer,
   type UndoEvent,
+  type UserProfile,
+  type VendorTab,
 } from './types';
 import {
   addMemberToGroup,
@@ -22,6 +25,7 @@ import {
   computeBalances,
   computeShares,
   createGroup,
+  createGroupFromContacts,
   deleteGroup,
   explainMember,
   formatInterpretation,
@@ -29,23 +33,32 @@ import {
   generateId,
   getGroupMembers,
   learnAlias,
+  loadContacts,
   loadEvents,
   loadGroups,
   loadPeople,
   loadPersonalExpenses,
-  loadUserName,
+  loadUserProfile,
+  loadVendorTabs,
+  matchVendorInText,
+  recordVendorCharge,
+  recordVendorPayment,
+  removeContact,
   removeMemberFromGroup,
   renameGroup,
   renamePerson,
   resetAllData,
+  saveContacts,
   saveEvents,
   saveGroups,
   savePeople,
   savePersonalExpenses,
-  saveUserName,
+  saveUserProfile,
+  saveVendorTabs,
   simplifyDebts,
   toPaise,
   updatePersonAliases,
+  upsertContact,
 } from './engine/index';
 import {
   AudioRecorder,
@@ -66,8 +79,21 @@ import { BalancesTab } from './ui/BalancesTab';
 import { SettleTab } from './ui/SettleTab';
 import { ReceiptTab } from './ui/ReceiptTab';
 import { GroupManagePanel } from './ui/GroupManagePanel';
+import { ComparePage } from './ui/ComparePage';
+import { ContactsTab } from './ui/ContactsTab';
+import {
+  AssistantIcon,
+  ContactsIcon,
+  GroupsIcon,
+  MicIcon,
+  ReceiptIcon,
+  StopIcon,
+  StoreIcon,
+  WalletIcon,
+} from './ui/Icons';
 
-type Tab = 'ledger' | 'balances' | 'settle' | 'receipt';
+type MainView = 'personal' | 'groups' | 'receipt' | 'contacts';
+type Tab = 'ledger' | 'balances' | 'settle';
 
 const SAMPLE_PHRASES_GROUP = [
   'Dinner Rs 2,400 aachu, naan 1,500 kuduthen, Machi 900, Arun-a vittutu split pannu',
@@ -81,18 +107,24 @@ const SAMPLE_PHRASES_GROUP = [
 ];
 
 const SAMPLE_PHRASES_PERSONAL = [
+  'Milkman 60 rupees',
   'auto 120, tea 20, rent 8000',
-  'petrol 500',
+  'Paid milkman 60',
+  'Create a ledger for Goa and add Varun, Manish, Saswath, Rohit',
 ];
 
 export const App: React.FC = () => {
-  const [userName, setUserName] = useState<string>(() => loadUserName());
-  const [userNameDraft, setUserNameDraft] = useState<string>('You');
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(() => loadUserProfile());
+  const [userNameDraft, setUserNameDraft] = useState<string>('');
+  const [userUpiDraft, setUserUpiDraft] = useState<string>('');
+  const [mainView, setMainView] = useState<MainView>('personal');
+  const [contacts, setContacts] = useState<Contact[]>(() => loadContacts());
+  const [vendorTabs, setVendorTabs] = useState<VendorTab[]>(() => loadVendorTabs());
   const [people, setPeople] = useState<Person[]>(() => loadPeople());
   const [groups, setGroups] = useState<Group[]>(() => loadGroups());
   const [activeGroupId, setActiveGroupId] = useState<string>(() => {
     const loaded = loadGroups();
-    return loaded[0]?.id || 'personal';
+    return loaded[0]?.id || '';
   });
 
   const [language, setLanguage] = useState<Language>('auto');
@@ -133,6 +165,10 @@ export const App: React.FC = () => {
   );
   const [llmConfigured, setLlmConfigured] = useState<boolean>(false);
   const [sttProvider, setSttProvider] = useState<string>('browser');
+  const [showComparePage, setShowComparePage] = useState<boolean>(() =>
+    typeof window !== 'undefined' && window.location.pathname === '/compare',
+  );
+  const [uncertainWords, setUncertainWords] = useState<string[]>([]);
   const [micMode, setMicMode] = useState<'record' | 'browser'>('browser');
   const [recordSeconds, setRecordSeconds] = useState<number>(0);
   const [audioLevel, setAudioLevel] = useState<number>(0);
@@ -145,7 +181,7 @@ export const App: React.FC = () => {
   const recognizerRef = useRef<VoiceRecognizer | null>(null);
   const recorderRef = useRef<AudioRecorder | null>(null);
 
-  const isPersonal = activeGroupId === 'personal';
+  const isPersonal = mainView === 'personal';
   const activeGroup = useMemo(
     () => groups.find((g) => g.id === activeGroupId),
     [groups, activeGroupId],
@@ -154,7 +190,7 @@ export const App: React.FC = () => {
     () => getGroupMembers(activeGroup, people),
     [activeGroup, people],
   );
-  const currentUser = userName || 'You';
+  const currentUser = userProfile?.name || 'You';
 
   const balances = useMemo(() => {
     const base: Record<string, number> = {};
@@ -227,20 +263,51 @@ export const App: React.FC = () => {
               },
             ];
 
-      const created: PersonalExpense[] = items.map((item) => ({
-        id: generateId(),
-        timestamp: Date.now(),
-        description: item.description,
-        amount_paise: item.amount_paise,
-        category: item.category || 'Other',
-      }));
-      const next = [...personalExpenses, ...created];
-      setPersonalExpenses(next);
-      savePersonalExpenses(next);
+      let nextPersonal = [...personalExpenses];
+      let nextTabs = [...vendorTabs];
+      let vendorAddedCount = 0;
+
+      for (const item of items) {
+        const vendorMatch = matchVendorInText(item.description, contacts);
+        if (vendorMatch) {
+          const updated = recordVendorCharge(
+            vendorMatch.vendorName,
+            vendorMatch.vendorId,
+            item.description,
+            item.amount_paise,
+            vendorMatch.category || item.category || 'Groceries',
+            nextTabs,
+            nextPersonal,
+          );
+          nextTabs = updated.tabs;
+          nextPersonal = updated.personalExpenses;
+          vendorAddedCount += 1;
+        } else {
+          nextPersonal = [
+            ...nextPersonal,
+            {
+              id: generateId(),
+              timestamp: Date.now(),
+              description: item.description,
+              amount_paise: item.amount_paise,
+              category: item.category || 'Other',
+            },
+          ];
+        }
+      }
+
+      setPersonalExpenses(nextPersonal);
+      savePersonalExpenses(nextPersonal);
+      setVendorTabs(nextTabs);
+      saveVendorTabs(nextTabs);
       setPendingParse(null);
       setDialogueState('saved');
-      showToast(`Saved ${created.length} personal ${created.length === 1 ? 'entry' : 'entries'}`);
-      say(t(language, 'saved_personal')(created.length));
+      showToast(
+        vendorAddedCount > 0
+          ? `Saved ${items.length} entry (updated vendor tab)`
+          : `Saved ${items.length} personal ${items.length === 1 ? 'entry' : 'entries'}`,
+      );
+      say(t(language, 'saved_personal')(items.length));
       return;
     }
 
@@ -425,7 +492,7 @@ export const App: React.FC = () => {
     setDialogueState('parsing');
 
     if (/\bswitch to personal\b/i.test(clean)) {
-      setActiveGroupId('personal');
+      setMainView('personal');
       setDialogueState('idle');
       say(t(language, 'switched_group')('Personal'));
       return;
@@ -505,19 +572,59 @@ export const App: React.FC = () => {
       }
     }
 
-    // Group management voice commands
+    // Contact & Vendor voice commands
+    if (result.intent === 'add_contact' && result.contact_name) {
+      const res = upsertContact(
+        { name: result.contact_name, role: result.contact_role || 'person' },
+        contacts,
+      );
+      setContacts(res.contacts);
+      saveContacts(res.contacts);
+      setDialogueState('idle');
+      showToast(`Saved contact: ${res.contact.name} (${res.contact.role})`);
+      say(`Added ${res.contact.name} as ${res.contact.role} to your contacts.`);
+      return;
+    }
+
+    if (result.intent === 'pay_vendor' && result.vendor_name) {
+      const payRes = recordVendorPayment(
+        result.vendor_name,
+        result.paid_amount_paise,
+        vendorTabs,
+      );
+      setDialogueState('idle');
+      if (payRes) {
+        setVendorTabs(payRes.tabs);
+        saveVendorTabs(payRes.tabs);
+        showToast(`Paid ${payRes.vendorName} ${formatPaise(payRes.paidPaise)}`);
+        say(`Recorded ${formatPaise(payRes.paidPaise)} payment to ${payRes.vendorName}.`);
+      } else {
+        say(`No running tab found for ${result.vendor_name}.`);
+      }
+      return;
+    }
+
+    // Group management voice commands (resolving from saved Contacts)
     if (result.intent === 'create_group' && result.group_name) {
-      const created = createGroup(
+      const created = createGroupFromContacts(
         result.group_name,
         result.member_names || [],
         currentUser,
+        contacts,
         people,
         groups,
       );
+      setContacts(created.contacts);
+      saveContacts(created.contacts);
       persistPeopleAndGroups(created.people, created.groups);
       setActiveGroupId(created.group.id);
+      setMainView('groups');
       setDialogueState('idle');
-      showToast(`Created group "${created.group.name}"`);
+      const extraMsg =
+        created.addedToContacts.length > 0
+          ? ` (added ${created.addedToContacts.join(', ')} to Contacts)`
+          : '';
+      showToast(`Created "${created.group.name}"${extraMsg}`);
       say(
         t(language, 'group_created')(
           created.group.name,
@@ -776,6 +883,7 @@ export const App: React.FC = () => {
         }
         setTranscriptDraft(text);
       }
+      setUncertainWords(Array.isArray(data.uncertain_words) ? data.uncertain_words : []);
       showToast(`Transcribed (${data.provider})`);
     } catch (err) {
       setMicBanner(`Transcription failed: ${err instanceof Error ? err.message : 'Unknown error'}`);
@@ -897,7 +1005,13 @@ export const App: React.FC = () => {
   const handleLoadDemo = () => {
     const demo = buildDemoData(currentUser);
     persistPeopleAndGroups(demo.people, demo.groups);
+    const demoContacts: Contact[] = demo.people
+      .filter((p) => p.name !== currentUser)
+      .map((p) => ({ id: p.id, name: p.name, aliases: p.aliases, upiId: p.upi_id, role: 'person' }));
+    setContacts(demoContacts);
+    saveContacts(demoContacts);
     setActiveGroupId(demo.groups[0].id);
+    setMainView('groups');
     saveEvents(demo.groups[0].id, []);
     setEvents([]);
     setPendingParse(null);
@@ -907,11 +1021,15 @@ export const App: React.FC = () => {
 
   const handleResetData = () => {
     resetAllData();
+    setUserProfile(null);
+    setContacts([]);
+    setVendorTabs([]);
     setPeople([]);
     setGroups([]);
     setEvents([]);
     setPersonalExpenses([]);
-    setActiveGroupId('personal');
+    setActiveGroupId('');
+    setMainView('personal');
     setPendingParse(null);
     setDialogueState('idle');
     showToast('All data reset');
@@ -960,6 +1078,7 @@ export const App: React.FC = () => {
     const next = [...events, ev];
     setEvents(next);
     saveEvents(activeGroup.id, next);
+    setMainView('groups');
     setActiveTab('ledger');
     showToast('Receipt saved as expense');
     say(t(language, 'saved_expense')(description, formatPaise(totalPaise)));
@@ -967,99 +1086,172 @@ export const App: React.FC = () => {
 
   const samplePhrases = isPersonal ? SAMPLE_PHRASES_PERSONAL : SAMPLE_PHRASES_GROUP;
 
-  return (
-    <div className="app-shell">
-      {/* First-run name prompt */}
-      {!userName && (
+  if (showComparePage) {
+    return (
+      <ComparePage
+        members={activeMembers.map((m) => m.name)}
+        onBack={() => {
+          setShowComparePage(false);
+          if (typeof window !== 'undefined' && window.location.pathname === '/compare') {
+            window.history.pushState({}, '', '/');
+          }
+        }}
+      />
+    );
+  }
+
+  if (!userProfile) {
+    return (
+      <div className="onboarding-shell">
         <form
-          className="card name-prompt-card"
+          className="onboarding-card"
           onSubmit={(e) => {
             e.preventDefault();
             const chosen = userNameDraft.trim() || 'You';
-            setUserName(chosen);
-            saveUserName(chosen);
+            const profile: UserProfile = {
+              name: chosen,
+              upiId: userUpiDraft.trim() || undefined,
+            };
+            setUserProfile(profile);
+            saveUserProfile(profile);
+            setMainView('personal');
           }}
         >
-          <strong>Welcome to SplitVoice! What's your name?</strong>
-          <div className="inline-form">
+          <div className="onboarding-hero">
+            <div className="hero-icon-badge">
+              <WalletIcon size={32} />
+            </div>
+            <h1 className="hero-title">Welcome to SplitVoice</h1>
+            <p className="hint">
+              Voice-first expense tracking, daily vendor tabs, and instant group splits.
+            </p>
+          </div>
+
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 14, fontWeight: 500 }}>
+            Display Name
             <input
               type="text"
               className="input"
               value={userNameDraft}
               onChange={(e) => setUserNameDraft(e.target.value)}
-              placeholder="Your name (e.g. You or Nishaanth)"
+              placeholder="e.g. Nishaanth"
             />
-            <button type="submit" className="btn btn-primary">
-              Save
+          </label>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 14, fontWeight: 500 }}>
+            UPI ID / VPA (optional)
+            <input
+              type="text"
+              className="input"
+              value={userUpiDraft}
+              onChange={(e) => setUserUpiDraft(e.target.value)}
+              placeholder="e.g. nishaanth@upi"
+            />
+          </label>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 4 }}>
+            <button type="submit" className="btn btn-primary btn-full">
+              Get Started
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-full"
+              onClick={() => {
+                const profile: UserProfile = { name: userNameDraft.trim() || 'You' };
+                setUserProfile(profile);
+                saveUserProfile(profile);
+                handleLoadDemo();
+              }}
+            >
+              Load Demo
             </button>
           </div>
         </form>
-      )}
+      </div>
+    );
+  }
 
-      {/* Header */}
+  return (
+    <div className="app-shell">
+      {/* Top AppBar */}
       <header className="app-header">
         <div className="header-top">
           <div className="brand">
+            <span className="brand-mark">
+              <WalletIcon size={18} />
+            </span>
             <h1>SplitVoice</h1>
             <span className="llm-pill">
               {llmConfigured ? 'LLM: active' : 'LLM: key not set'}
             </span>
           </div>
           <div className="header-btn-group">
-            <button type="button" className="btn btn-sm btn-ghost" onClick={handleLoadDemo}>
-              Load demo
-            </button>
-            <button type="button" className="btn btn-sm btn-ghost" onClick={handleResetData}>
-              Reset data
-            </button>
-          </div>
-        </div>
-
-        <div className="header-controls">
-          <div className="inline-form">
             <select
-              aria-label="Select group"
-              className="select"
-              value={activeGroupId}
-              onChange={(e) => setActiveGroupId(e.target.value)}
+              aria-label="Select language"
+              className="select-compact"
+              value={language}
+              onChange={(e) => setLanguage(e.target.value as Language)}
             >
-              {groups.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.name} ({(g.memberIds || []).length})
-                </option>
-              ))}
-              <option value="personal">Personal Ledger</option>
+              <option value="auto">Auto</option>
+              <option value="ta-IN">ta-IN</option>
+              <option value="hi-IN">hi-IN</option>
+              <option value="en-IN">en-IN</option>
             </select>
-            {activeGroup && (
-              <button
-                type="button"
-                className="btn btn-sm btn-secondary"
-                onClick={() => setShowManageGroup((v) => !v)}
-              >
-                Edit
-              </button>
-            )}
             <button
               type="button"
-              className="btn btn-sm btn-primary"
-              onClick={() => setShowCreateGroup((v) => !v)}
+              className="btn btn-sm btn-ghost"
+              onClick={() => {
+                setShowComparePage(true);
+                if (typeof window !== 'undefined') {
+                  window.history.pushState({}, '', '/compare');
+                }
+              }}
             >
-              + Group
+              Compare
+            </button>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={handleLoadDemo}>
+              Demo
+            </button>
+            <button type="button" className="btn btn-sm btn-ghost" onClick={handleResetData}>
+              Reset
             </button>
           </div>
-
-          <select
-            aria-label="Select language"
-            className="select"
-            value={language}
-            onChange={(e) => setLanguage(e.target.value as Language)}
-          >
-            <option value="auto">Auto (Tanglish/Hinglish)</option>
-            <option value="ta-IN">Tamil (ta-IN)</option>
-            <option value="hi-IN">Hindi (hi-IN)</option>
-            <option value="en-IN">English (en-IN)</option>
-          </select>
         </div>
+
+        {(mainView === 'groups' || mainView === 'receipt') && (
+          <div className="header-controls">
+            <div className="inline-form" style={{ width: '100%' }}>
+              <select
+                aria-label="Select group"
+                className="select"
+                value={activeGroupId}
+                onChange={(e) => setActiveGroupId(e.target.value)}
+              >
+                {groups.length === 0 && <option value="">No groups yet</option>}
+                {groups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name} ({(g.memberIds || []).length})
+                  </option>
+                ))}
+              </select>
+              {activeGroup && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-secondary"
+                  onClick={() => setShowManageGroup((v) => !v)}
+                >
+                  Edit
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => setShowCreateGroup((v) => !v)}
+              >
+                + Group
+              </button>
+            </div>
+          </div>
+        )}
       </header>
 
       {/* Create Group Form */}
@@ -1120,7 +1312,7 @@ export const App: React.FC = () => {
         />
       )}
 
-      {groups.length === 0 && !isPersonal && (
+      {groups.length === 0 && mainView === 'groups' && (
         <div className="empty-state">
           <p>No groups yet. Create your first group or load demo data.</p>
           <div className="chip-row">
@@ -1163,7 +1355,18 @@ export const App: React.FC = () => {
             }
             aria-label={dialogueState === 'listening' ? 'Stop listening' : 'Start listening'}
           >
-            <span>{dialogueState === 'listening' ? 'STOP' : 'MIC'}</span>
+            {dialogueState === 'listening' ? (
+              <>
+                <span className="listening-dot" />
+                <StopIcon size={18} />
+                <span>Stop</span>
+              </>
+            ) : (
+              <>
+                <MicIcon size={20} />
+                <span>Speak</span>
+              </>
+            )}
           </button>
 
           <div className="voice-status-col" aria-live="polite">
@@ -1222,6 +1425,11 @@ export const App: React.FC = () => {
         {previousTranscript && (
           <div className="hint">Previous transcript: "{previousTranscript}"</div>
         )}
+        {uncertainWords.length > 0 && (
+          <div className="alert alert-warn">
+            Uncertain words (consensus): {uncertainWords.join(', ')}
+          </div>
+        )}
 
         <div className="chip-row">
           {dialogueState === 'listening' && (
@@ -1258,8 +1466,11 @@ export const App: React.FC = () => {
         </div>
 
         {spokenText && (
-          <div className="spoken-reply" aria-live="polite">
-            <span>{spokenText}</span>
+          <div className="assistant-bubble" aria-live="polite">
+            <span className="assistant-avatar">
+              <AssistantIcon size={18} />
+            </span>
+            <div className="assistant-bubble-text">{spokenText}</div>
             {getLastSpoken().text && (
               <button type="button" className="btn btn-sm btn-ghost" onClick={() => replayLast()}>
                 Replay
@@ -1549,14 +1760,125 @@ export const App: React.FC = () => {
         </section>
       )}
 
-      {/* Personal Mode View OR Group Tabs */}
-      {isPersonal ? (
-        <section className="ledger-list" aria-label="Personal expenses">
-          <h2>Personal Ledger</h2>
+      {/* Main Views: Personal | Groups | Receipt | Contacts */}
+      {mainView === 'contacts' ? (
+        <ContactsTab
+          contacts={contacts}
+          onUpsertContact={(input) => {
+            const res = upsertContact(input, contacts);
+            setContacts(res.contacts);
+            saveContacts(res.contacts);
+            showToast(`Saved ${res.contact.name}`);
+          }}
+          onDeleteContact={(id) => {
+            const next = removeContact(id, contacts);
+            setContacts(next);
+            saveContacts(next);
+          }}
+        />
+      ) : mainView === 'receipt' ? (
+        activeGroup ? (
+          <ReceiptTab
+            members={activeMembers}
+            llmConfigured={llmConfigured}
+            onSaveAsExpense={handleSaveReceipt}
+          />
+        ) : (
+          <div className="empty-state">
+            <p>Create or load a group first to split a receipt.</p>
+            <div className="chip-row">
+              <button type="button" className="btn btn-primary" onClick={() => { setMainView('groups'); setShowCreateGroup(true); }}>
+                Create Group
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={handleLoadDemo}>
+                Load Demo
+              </button>
+            </div>
+          </div>
+        )
+      ) : mainView === 'personal' ? (
+        <section className="ledger-list" aria-label="Personal expenses and vendor tabs">
+          {/* 2-Column Metric Summary Grid */}
+          <div className="metric-grid">
+            <div className="metric-card">
+              <div className="metric-header">
+                <span className="card-icon-badge">
+                  <WalletIcon size={18} />
+                </span>
+                <span>Personal Spend</span>
+              </div>
+              <div className="metric-value">
+                {formatPaise(personalExpenses.reduce((s, e) => s + e.amount_paise, 0))}
+              </div>
+            </div>
+            <div className="metric-card">
+              <div className="metric-header">
+                <span className="card-icon-badge">
+                  <StoreIcon size={18} />
+                </span>
+                <span>Vendor Tabs Due</span>
+              </div>
+              <div className="metric-value">
+                {formatPaise(vendorTabs.reduce((s, v) => s + v.balance_paise, 0))}
+              </div>
+            </div>
+          </div>
+
+          {/* Running Vendor Tabs ("Who I Owe") */}
+          {vendorTabs.length > 0 && (
+            <div className="ledger-list">
+              <h3>Running Vendor Tabs (Who I Owe)</h3>
+              {vendorTabs.map((vt) => (
+                <div key={vt.vendorId} className="card">
+                  <div className="event-header">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span className="card-icon-badge">
+                        <StoreIcon size={18} />
+                      </span>
+                      <div>
+                        <strong>{vt.vendorName}</strong>
+                        <div className="hint">{vt.history.length} entries</div>
+                      </div>
+                    </div>
+                    <span className={`badge ${vt.balance_paise > 0 ? 'badge-warn' : 'badge-success'}`}>
+                      {vt.balance_paise > 0 ? `Due ${formatPaise(vt.balance_paise)}` : 'Settled'}
+                    </span>
+                  </div>
+                  <div className="event-shares">
+                    {vt.history.slice(-4).map((h) => (
+                      <span key={h.id} className="share-pill">
+                        {h.type === 'charge' ? '+' : '-'}{formatPaise(h.amount_paise)} ({h.description})
+                      </span>
+                    ))}
+                  </div>
+                  {vt.balance_paise > 0 && (
+                    <div className="review-actions">
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => {
+                          const res = recordVendorPayment(vt.vendorId, undefined, vendorTabs);
+                          if (res) {
+                            setVendorTabs(res.tabs);
+                            saveVendorTabs(res.tabs);
+                            showToast(`Settled ${vt.vendorName}`);
+                          }
+                        }}
+                      >
+                        Settle Full ({formatPaise(vt.balance_paise)})
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          <h2>Personal Expenses</h2>
           {personalExpenses.length === 0 ? (
             <div className="empty-state">
               <p>No personal expenses yet.</p>
-              <p className="hint">Try "auto 120, tea 20, rent 8000".</p>
+              <p className="hint">Try "Milkman 60 rupees" or "auto 120, tea 20, rent 8000".</p>
             </div>
           ) : (
             [...personalExpenses].reverse().map((pe) => (
@@ -1564,7 +1886,9 @@ export const App: React.FC = () => {
                 <div className="event-header">
                   <div>
                     <strong className="event-title">{pe.description}</strong>
-                    <span className="badge badge-muted">{pe.category}</span>
+                    <div style={{ marginTop: 4 }}>
+                      <span className="badge badge-success">{pe.category}</span>
+                    </div>
                   </div>
                   <span className="event-amount">{formatPaise(pe.amount_paise)}</span>
                 </div>
@@ -1574,8 +1898,8 @@ export const App: React.FC = () => {
         </section>
       ) : activeGroup ? (
         <>
-          <nav className="tabs-bar" aria-label="Views">
-            {(['ledger', 'balances', 'settle', 'receipt'] as Tab[]).map((tab) => (
+          <nav className="tabs-bar" aria-label="Group views">
+            {(['ledger', 'balances', 'settle'] as Tab[]).map((tab) => (
               <button
                 key={tab}
                 type="button"
@@ -1615,16 +1939,53 @@ export const App: React.FC = () => {
                 onMarkPaid={handleMarkPaid}
               />
             )}
-            {activeTab === 'receipt' && (
-              <ReceiptTab
-                members={activeMembers}
-                llmConfigured={llmConfigured}
-                onSaveAsExpense={handleSaveReceipt}
-              />
-            )}
           </main>
         </>
       ) : null}
+
+      {/* Bottom Navigation Bar */}
+      <nav className="bottom-nav" aria-label="Primary navigation">
+        <button
+          type="button"
+          className={`bottom-nav-btn ${mainView === 'personal' ? 'active' : ''}`}
+          onClick={() => setMainView('personal')}
+        >
+          <span className="nav-icon-pill">
+            <WalletIcon size={20} filled={mainView === 'personal'} />
+          </span>
+          <span>Personal</span>
+        </button>
+        <button
+          type="button"
+          className={`bottom-nav-btn ${mainView === 'groups' ? 'active' : ''}`}
+          onClick={() => setMainView('groups')}
+        >
+          <span className="nav-icon-pill">
+            <GroupsIcon size={20} filled={mainView === 'groups'} />
+          </span>
+          <span>Groups</span>
+        </button>
+        <button
+          type="button"
+          className={`bottom-nav-btn ${mainView === 'receipt' ? 'active' : ''}`}
+          onClick={() => setMainView('receipt')}
+        >
+          <span className="nav-icon-pill">
+            <ReceiptIcon size={20} filled={mainView === 'receipt'} />
+          </span>
+          <span>Receipt</span>
+        </button>
+        <button
+          type="button"
+          className={`bottom-nav-btn ${mainView === 'contacts' ? 'active' : ''}`}
+          onClick={() => setMainView('contacts')}
+        >
+          <span className="nav-icon-pill">
+            <ContactsIcon size={20} filled={mainView === 'contacts'} />
+          </span>
+          <span>Contacts</span>
+        </button>
+      </nav>
 
       {toast && (
         <div className="toast" role="status">

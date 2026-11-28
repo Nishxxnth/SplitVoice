@@ -215,7 +215,27 @@ function parsePersonalMultiple(text: string): ParseResult | null {
   return null;
 }
 
-function parseGroupCommand(raw: string, norm: string): ParseResult | null {
+function parseGroupCommand(raw: string, norm: string, isPersonal = false): ParseResult | null {
+  // "Create a ledger for Goa and add Varun, Manish, Saswath, Rohit"
+  const ledgerMatch = raw.match(
+    /\bcreate\s+(?:a\s+)?(?:ledger|group)\s+(?:for\s+)?([A-Za-z0-9\s-]+?)\s+(?:and\s+add|with)\s+(.+)$/i,
+  );
+  if (ledgerMatch) {
+    const groupName = ledgerMatch[1].trim();
+    const membersRaw = ledgerMatch[2] || '';
+    const memberNames = membersRaw
+      .split(/,|\band\b/i)
+      .map((s) => s.trim())
+      .filter((s) => s && !resolveSpeaker(s));
+    return {
+      ...defaultResult(raw),
+      intent: 'create_group',
+      group_name: groupName,
+      member_names: memberNames,
+      confidence: 0.94,
+    };
+  }
+
   // "create group Ooty trip with Ravi, Meena and Priya"
   const createMatch = raw.match(
     /\bcreate\s+group\s+(.+?)(?:\s+with\s+(.+))?$/i,
@@ -234,6 +254,39 @@ function parseGroupCommand(raw: string, norm: string): ParseResult | null {
       member_names: memberNames,
       confidence: 0.92,
     };
+  }
+
+  // "Add Varun to contacts" / "Add milkman as vendor"
+  const contactMatch = raw.match(
+    /\badd\s+([A-Za-z][A-Za-z\s]*?)\s+(?:to\s+contacts|as\s+(?:a\s+)?(vendor|person|contact))$/i,
+  );
+  if (contactMatch) {
+    const roleRaw = (contactMatch[2] || '').toLowerCase();
+    return {
+      ...defaultResult(raw),
+      intent: 'add_contact',
+      contact_name: contactMatch[1].trim(),
+      contact_role: roleRaw === 'vendor' ? 'vendor' : 'person',
+      confidence: 0.92,
+    };
+  }
+
+  // "Paid milkman 200" / "Settled milkman" (vendor payment in Personal mode or explicit vendor keyword)
+  if (isPersonal || /\b(milkman|paal\s*kaaran|newspaper|maid|water\s*can|dhobi|cook|vendor)\b/i.test(norm)) {
+    const payVendorMatch = norm.match(
+      /^(?:i\s+)?(?:paid|settled|pay|settle)\s+([a-z][a-z\s]*?)(?:\s+(\d+(?:\.\d+)?))?$/i,
+    );
+    if (payVendorMatch) {
+      const vendorName = payVendorMatch[1].trim();
+      const amt = payVendorMatch[2] ? Math.round(parseFloat(payVendorMatch[2]) * 100) : undefined;
+      return {
+        ...defaultResult(raw),
+        intent: 'pay_vendor',
+        vendor_name: vendorName,
+        paid_amount_paise: amt,
+        confidence: 0.92,
+      };
+    }
   }
 
   // "add Ravi to this group" / "add Ravi"
@@ -294,8 +347,8 @@ export function parse(
 
   const norm = convertNumberWords(normalise(trimmed));
 
-  // 0. Group management commands
-  const groupCmd = parseGroupCommand(trimmed, norm);
+  // 0. Group, contact & vendor management commands
+  const groupCmd = parseGroupCommand(trimmed, norm, isPersonal);
   if (groupCmd) return groupCmd;
 
   // 1. Simple command intents
@@ -365,7 +418,8 @@ export function parse(
   }
 
   // 2. Personal ledger multiple expenses: "Auto 120, tea 20"
-  if (isPersonal || matchesAnyPhrase(norm, lexicon.personal_words as string[])) {
+  const looksShared = /\b(split|spilted|splitted|between|among|vittutu|chhod ke|baant)\b/i.test(norm);
+  if ((isPersonal && !looksShared) || matchesAnyPhrase(norm, lexicon.personal_words as string[])) {
     const multi = parsePersonalMultiple(norm);
     if (multi) {
       multi.raw_transcript = raw;
@@ -491,7 +545,9 @@ export function parse(
     const hasPaidWord = matchesAnyPhrase(seg, lexicon.paid_words as string[]);
 
     if (segIdx === 0) {
-      if (segNums.length === 1 && (hasPaidWord || segSpeakers.length > 0) && segments.length === 1 && segMembers.length === 0) {
+      if (segNums.length === 1 && hasPaidWord && segMembers.length > 0 && segSpeakers.length === 0) {
+        payers.push({ member: segMembers[0].member, amount_paise: totalPaise });
+      } else if (segNums.length === 1 && (hasPaidWord || segSpeakers.length > 0) && segments.length === 1 && segMembers.length === 0) {
         payers.push({ member: speaker, amount_paise: totalPaise });
       }
       continue;
@@ -558,7 +614,7 @@ export function parse(
 
   const unknownNames = isPersonal ? [] : detectUnknownNames(raw, members);
 
-  if (isPersonal) {
+  if (isPersonal && !looksShared) {
     return {
       intent: 'personal_expense',
       total_paise: totalPaise,
