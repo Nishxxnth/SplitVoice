@@ -25,9 +25,12 @@ import {
   recordVendorCharge,
   recordVendorPayment,
   matchVendorInText,
+  resolveContacts,
+  calculate,
+  validate,
 } from '../src/engine/index';
 import { parse } from '../src/parser/index';
-import type { Contact, Group, Person, PersonalExpense, Receipt, VendorTab } from '../src/types';
+import type { Contact, Group, Mention, Person, PersonalExpense, Receipt, VendorTab } from '../src/types';
 
 // ====== Milestone 1: VoiceRecognizer state machine ======
 describe('Milestone 1: VoiceRecognizer continuous mic', () => {
@@ -497,5 +500,93 @@ describe('Multi-STT Stage A Reconciliation (mocked)', () => {
     expect(res.result.cleaned_transcript).toContain('skip');
     expect(res.result.payers).toEqual([{ member: 'Arun', amount_paise: 100000 }]);
     expect(res.result.exclusions).toEqual(['Karthik']);
+  });
+});
+
+describe('Output Contract: resolveContacts -> calculate -> validate', () => {
+  const members = [
+    { id: 'p-you', name: 'You', aliases: [] },
+    { id: 'p-karthik', name: 'Karthik', aliases: ['Machi', 'Kartik'] },
+    { id: 'p-arun', name: 'Arun', aliases: [] },
+    { id: 'p-priya', name: 'Priya', aliases: [] },
+  ];
+  const memberNames = members.map((m) => m.name);
+
+  it('hotel example: total 200000, You paid, Karthik excluded, Priya 150000, You 25000, Arun 25000', () => {
+    const mentions: Mention[] = [
+      { spoken: 'I', role: 'payer', amount_rupees: 2000 },
+      { spoken: 'karthink', role: 'excluded' },
+      { spoken: 'Priya', role: 'share_holder', fraction: 0.75 },
+      { spoken: 'rest of us', role: 'rest' },
+    ];
+
+    const resolutions = resolveContacts(mentions, members, 'You');
+    expect(resolutions[0]).toMatchObject({ contactName: 'You', status: 'matched' });
+    expect(resolutions[1]).toMatchObject({ contactName: 'Karthik', status: 'matched' });
+    expect(resolutions[2]).toMatchObject({ contactName: 'Priya', status: 'matched' });
+    expect(resolutions[3]).toMatchObject({ status: 'not_person' });
+
+    const record = validate(
+      calculate(
+        {
+          description: 'Hotel stay',
+          category: 'Travel',
+          total_rupees: 2000,
+          mentions,
+          resolutions,
+          source: 'llm',
+          language: 'en-IN',
+        },
+        memberNames,
+        'You',
+      ),
+      memberNames,
+    );
+
+    expect(record.status).toBe('confirmed');
+    expect(record.total_paise).toBe(200000);
+    expect(record.paid).toEqual([{ contact: 'You', paise: 200000 }]);
+    expect(record.excluded).toEqual(['Karthik']);
+    expect(record.shares).toEqual([
+      { contact: 'You', paise: 25000 },
+      { contact: 'Arun', paise: 25000 },
+      { contact: 'Priya', paise: 150000 },
+    ]);
+    expect(Object.values(record.net).reduce((a, b) => a + b, 0)).toBe(0);
+  });
+
+  it('ambiguous "Arun pays, Karthik excluded, equal among the rest" flags clarification & keeps draft', () => {
+    const mentions: Mention[] = [
+      { spoken: 'அருண்', role: 'payer', amount_rupees: 2000 },
+      { spoken: 'கார்த்திக்', role: 'excluded' },
+      { spoken: 'rest', role: 'rest' },
+    ];
+
+    const resolutions = resolveContacts(mentions, members, 'You');
+    expect(resolutions[0]).toMatchObject({ contactName: 'Arun', status: 'matched' });
+    expect(resolutions[1]).toMatchObject({ contactName: 'Karthik', status: 'matched' });
+
+    const record = validate(
+      calculate(
+        {
+          description: 'Expense',
+          category: 'Other',
+          total_rupees: 2000,
+          mentions,
+          resolutions,
+          source: 'llm',
+          language: 'ta-IN',
+        },
+        memberNames,
+        'You',
+      ),
+      memberNames,
+    );
+
+    expect(record.status).toBe('draft');
+    expect(record.needs_clarification).toContain('Is Arun also sharing?');
+    expect(record.excluded).toEqual(['Karthik']);
+    expect(record.shares.reduce((s, x) => s + x.paise, 0)).toBe(200000);
+    expect(Object.values(record.net).reduce((a, b) => a + b, 0)).toBe(0);
   });
 });

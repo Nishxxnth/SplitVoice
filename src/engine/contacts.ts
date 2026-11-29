@@ -9,6 +9,38 @@ import { findOrCreatePerson } from './groups';
 
 const CONTACTS_KEY = 'splitvoice_contacts';
 
+export function getDefaultContacts(): Contact[] {
+  return [
+    // Daily Vendors & Shops
+    { id: 'c-milkman', name: 'Milkman', aliases: ['Paal kaaran', 'Paalkaran', 'Doodhwala', 'Milk'], upiId: 'milkman@demo.upi', role: 'vendor' },
+    { id: 'c-grocery', name: 'Annachi Grocery Shop', aliases: ['Grocery', 'Groceries', 'Kirana', 'Supermarket'], upiId: 'annachi@demo.upi', role: 'vendor' },
+    { id: 'c-veggies', name: 'Vegetable Shop', aliases: ['Veggies', 'Kai kadai', 'Sabzi'], upiId: 'veggies@demo.upi', role: 'vendor' },
+    { id: 'c-cab', name: 'Ramesh Cab', aliases: ['Cab', 'Auto', 'Taxi', 'Ola', 'Uber'], upiId: 'rameshcabs@demo.upi', role: 'vendor' },
+    { id: 'c-water', name: 'Water Can', aliases: ['Water', 'Bisleri', 'Can'], upiId: 'watercan@demo.upi', role: 'vendor' },
+    { id: 'c-chai', name: 'Chai & Tea Kadai', aliases: ['Tea', 'Chai', 'Coffee', 'Kaapi'], upiId: 'chaikadai@demo.upi', role: 'vendor' },
+    { id: 'c-bakery', name: 'Iyengar Bakery', aliases: ['Bakery', 'Snacks', 'Bread'], upiId: 'bakery@demo.upi', role: 'vendor' },
+    { id: 'c-tiffin', name: 'Amma Tiffin Center', aliases: ['Tiffin', 'Breakfast', 'Dosa', 'Idli'], upiId: 'tiffin@demo.upi', role: 'vendor' },
+    { id: 'c-medical', name: 'Apollo Pharmacy', aliases: ['Pharmacy', 'Medical', 'Medicine'], upiId: 'pharmacy@demo.upi', role: 'vendor' },
+    { id: 'c-maid', name: 'Lakshmi Maid', aliases: ['Maid', 'Akka', 'Cleaning'], upiId: 'lakshmi@demo.upi', role: 'vendor' },
+    { id: 'c-dhobi', name: 'Raju Dhobi', aliases: ['Dhobi', 'Ironing', 'Laundry'], upiId: 'dhobi@demo.upi', role: 'vendor' },
+    { id: 'c-newspaper', name: 'Newspaper Vendor', aliases: ['Newspaper', 'Paper'], upiId: 'paper@demo.upi', role: 'vendor' },
+    { id: 'c-cook', name: 'Sita Cook', aliases: ['Cook', 'Cooking'], upiId: 'sitacook@demo.upi', role: 'vendor' },
+    { id: 'c-wifi', name: 'ACT Fibernet', aliases: ['Wifi', 'Internet', 'Broadband'], upiId: 'actwifi@demo.upi', role: 'vendor' },
+    { id: 'c-petrol', name: 'IndianOil Petrol Bunk', aliases: ['Petrol', 'Diesel', 'Fuel'], upiId: 'fuel@demo.upi', role: 'vendor' },
+    // People / Friends
+    { id: 'c-rohit', name: 'Rohit', aliases: [], upiId: 'rohit@demo.upi', role: 'person' },
+    { id: 'c-varun', name: 'Varun', aliases: ['Varu'], upiId: 'varun@demo.upi', role: 'person' },
+    { id: 'c-manish', name: 'Manish', aliases: [], upiId: 'manish@demo.upi', role: 'person' },
+    { id: 'c-saswath', name: 'Saswath', aliases: [], upiId: 'saswath@demo.upi', role: 'person' },
+    { id: 'c-karthik', name: 'Karthik', aliases: ['Machi', 'Kartik'], upiId: 'karthik@demo.upi', role: 'person' },
+    { id: 'c-arun', name: 'Arun', aliases: [], upiId: 'arun@demo.upi', role: 'person' },
+    { id: 'c-priya', name: 'Priya', aliases: [], upiId: 'priya@demo.upi', role: 'person' },
+    { id: 'c-meena', name: 'Meena', aliases: [], upiId: 'meena@demo.upi', role: 'person' },
+    { id: 'c-ravi', name: 'Ravi', aliases: [], upiId: 'ravi@demo.upi', role: 'person' },
+    { id: 'c-deepika', name: 'Deepika', aliases: [], upiId: 'deepika@demo.upi', role: 'person' },
+  ];
+}
+
 function hasStorage(): boolean {
   return typeof localStorage !== 'undefined';
 }

@@ -7,7 +7,7 @@
 import fs from 'fs';
 import path from 'path';
 import { normalise, convertNumberWords, parse } from '../src/parser/index';
-import { computeShares } from '../src/engine/index';
+import { calculate, computeShares, mentionsFromParseResult, resolveContacts, validate } from '../src/engine/index';
 import { createProviderByName, listConfiguredSttProviders, type SttLanguage } from '../server/stt';
 import type { GroupMember } from '../src/types';
 
@@ -40,7 +40,7 @@ function mapsEqual(a: Record<string, number>, b: Record<string, number>): boolea
 }
 
 function evalSuite(label: string, cases: FixtureCase[], enforceThreshold: boolean): number {
-  const perLang: Record<string, { passed: number; total: number }> = {};
+  const perLang: Record<string, { contactOk: number; shareOk: number; passed: number; total: number }> = {};
   let totalPassed = 0;
 
   console.log(`\n=== ${label} (${cases.length} cases) ===`);
@@ -55,8 +55,12 @@ function evalSuite(label: string, cases: FixtureCase[], enforceThreshold: boolea
       ? c.expected_amounts.every((amt) => norm.includes(String(amt)))
       : /\d+/.test(norm);
 
-    // Stage 2: parse intent & payers
+    // Stage 2: parse -> Mentions -> resolveContacts() -> calculate() -> validate()
     const res = parse(c.text, members, 'You', isPersonal);
+    const mentions = mentionsFromParseResult(res);
+    const resolutions = resolveContacts(mentions, members, 'You');
+    const contactMapOk = resolutions.every((r) => r.status === 'matched' || r.status === 'not_person');
+
     const actualPayers: Record<string, number> = {};
     for (const p of res.payers) {
       actualPayers[p.member] = (actualPayers[p.member] ?? 0) + p.amount_paise;
@@ -64,16 +68,39 @@ function evalSuite(label: string, cases: FixtureCase[], enforceThreshold: boolea
     const payersOk = mapsEqual(actualPayers, c.expected_payers);
 
     // Stage 3: final shares
-    const participants = res.participants === 'all' ? c.members : res.participants;
-    const actualShares = isPersonal
-      ? { You: res.total_paise }
-      : computeShares(res.total_paise, participants, res.split, res.exclusions);
+    let actualShares: Record<string, number>;
+    if (isPersonal) {
+      actualShares = { You: res.total_paise };
+    } else if (res.split.type === 'equal' && res.exclusions.length === 0 && res.participants === 'all') {
+      const rec = validate(
+        calculate(
+          {
+            description: res.description,
+            category: res.category || 'Other',
+            total_rupees: res.total_paise / 100,
+            mentions,
+            resolutions,
+            source: 'rules',
+            language: c.language,
+          },
+          c.members,
+          'You',
+        ),
+        c.members,
+      );
+      actualShares = Object.fromEntries(rec.shares.map((s) => [s.contact, s.paise]));
+    } else {
+      const participants = res.participants === 'all' ? c.members : res.participants;
+      actualShares = computeShares(res.total_paise, participants, res.split, res.exclusions);
+    }
     const sharesOk = mapsEqual(actualShares, c.expected_shares);
 
     const passed = amountsOk && payersOk && sharesOk;
 
-    if (!perLang[c.language]) perLang[c.language] = { passed: 0, total: 0 };
+    if (!perLang[c.language]) perLang[c.language] = { contactOk: 0, shareOk: 0, passed: 0, total: 0 };
     perLang[c.language].total += 1;
+    if (contactMapOk) perLang[c.language].contactOk += 1;
+    if (sharesOk) perLang[c.language].shareOk += 1;
     if (passed) {
       perLang[c.language].passed += 1;
       totalPassed += 1;
@@ -81,7 +108,7 @@ function evalSuite(label: string, cases: FixtureCase[], enforceThreshold: boolea
 
     const status = passed ? 'PASS' : 'FAIL';
     console.log(
-      `[${status}] ${c.id.padEnd(14)} (${c.language.padEnd(8)}) stages:[amt=${amountsOk ? 'ok' : 'X'} pay=${payersOk ? 'ok' : 'X'} shr=${sharesOk ? 'ok' : 'X'}]`,
+      `[${status}] ${c.id.padEnd(14)} (${c.language.padEnd(8)}) stages:[map=${contactMapOk ? 'ok' : 'X'} amt=${amountsOk ? 'ok' : 'X'} pay=${payersOk ? 'ok' : 'X'} shr=${sharesOk ? 'ok' : 'X'}]`,
     );
     if (!passed) {
       if (!payersOk) console.log(`       payers expected=${JSON.stringify(c.expected_payers)} actual=${JSON.stringify(actualPayers)}`);
@@ -89,10 +116,11 @@ function evalSuite(label: string, cases: FixtureCase[], enforceThreshold: boolea
     }
   }
 
-  console.log('--- Per-language pass rate ---');
+  console.log('--- Per-language Contact-Mapping & Share Exactness ---');
   for (const [lang, stats] of Object.entries(perLang)) {
-    const pct = ((stats.passed / stats.total) * 100).toFixed(1);
-    console.log(`  ${lang.padEnd(10)}: ${stats.passed}/${stats.total} (${pct}%)`);
+    const mapPct = ((stats.contactOk / stats.total) * 100).toFixed(1);
+    const shrPct = ((stats.shareOk / stats.total) * 100).toFixed(1);
+    console.log(`  ${lang.padEnd(10)}: contact_map=${stats.contactOk}/${stats.total} (${mapPct}%) | shares_exact=${stats.shareOk}/${stats.total} (${shrPct}%)`);
   }
 
   const rate = cases.length > 0 ? totalPassed / cases.length : 1;

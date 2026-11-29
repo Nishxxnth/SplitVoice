@@ -279,6 +279,44 @@ export interface Transfer {
   amount_paise: number;
 }
 
+// ====== Output Contract (Mention -> Resolution -> ExpenseRecord) ======
+export type MentionRole = 'payer' | 'participant' | 'excluded' | 'share_holder' | 'all' | 'rest';
+
+export interface Mention {
+  spoken: string;
+  role: MentionRole;
+  amount_rupees?: number;
+  fraction?: number;
+  percent?: number;
+  shares?: number;
+}
+
+export type ResolutionStatus = 'matched' | 'ambiguous' | 'unknown' | 'not_person';
+
+export interface Resolution {
+  spoken: string;
+  contactId: string | null;
+  contactName: string | null;
+  status: ResolutionStatus;
+  candidates: string[];
+  confidence: number;
+}
+
+export interface ExpenseRecord {
+  description: string;
+  category: ExpenseCategory;
+  total_paise: number;
+  paid: Array<{ contact: string; paise: number }>;
+  shares: Array<{ contact: string; paise: number }>;
+  excluded: string[];
+  split_rules: SplitRule[];
+  net: Record<string, number>;
+  source: 'llm' | 'rules' | 'receipt' | 'manual';
+  language: Language | string;
+  status: 'draft' | 'confirmed';
+  needs_clarification: string[];
+}
+
 // ====== Dialogue ======
 export type DialogueState = 'idle' | 'listening' | 'parsing' | 'confirming' | 'saved';
 

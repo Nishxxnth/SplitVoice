@@ -9,3 +9,4 @@ export * from './eventlog';
 export * from './groups';
 export * from './contacts';
 export * from './vendors';
+export * from './contract';

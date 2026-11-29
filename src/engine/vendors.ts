@@ -43,15 +43,18 @@ export function saveVendorTabs(tabs: VendorTab[]): void {
 export function matchVendorInText(
   description: string,
   contacts: Contact[],
-): { vendorName: string; vendorId: string; category?: ExpenseCategory } | null {
+): { vendorName: string; vendorId: string; upiId?: string; category?: ExpenseCategory } | null {
   const lower = description.toLowerCase();
 
-  // 1. Check saved vendor contacts & their aliases
-  for (const c of contacts) {
-    if (c.role !== 'vendor') continue;
+  // 1. Check all saved contacts (vendors first, then people) by name or alias
+  const ordered = [
+    ...contacts.filter((c) => c.role === 'vendor'),
+    ...contacts.filter((c) => c.role === 'person'),
+  ];
+  for (const c of ordered) {
     const names = [c.name, ...c.aliases];
-    if (names.some((n) => lower.includes(n.toLowerCase()))) {
-      return { vendorName: c.name, vendorId: c.id };
+    if (names.some((n) => n && lower.includes(n.toLowerCase()))) {
+      return { vendorName: c.name, vendorId: c.id, upiId: c.upiId };
     }
   }
 

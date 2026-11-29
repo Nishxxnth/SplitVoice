@@ -22,6 +22,7 @@ import {
 import {
   addMemberToGroup,
   buildDemoData,
+  calculate,
   computeBalances,
   computeShares,
   createGroup,
@@ -31,8 +32,10 @@ import {
   formatInterpretation,
   formatPaise,
   generateId,
+  getDefaultContacts,
   getGroupMembers,
   learnAlias,
+  mentionsFromParseResult,
   loadContacts,
   loadEvents,
   loadGroups,
@@ -48,6 +51,7 @@ import {
   renameGroup,
   renamePerson,
   resetAllData,
+  resolveContacts,
   saveContacts,
   saveEvents,
   saveGroups,
@@ -59,6 +63,7 @@ import {
   toPaise,
   updatePersonAliases,
   upsertContact,
+  validate,
 } from './engine/index';
 import {
   AudioRecorder,
@@ -76,7 +81,8 @@ import {
 import type { ClarificationQuestion } from './engine/splitProgram';
 import { LedgerTab } from './ui/LedgerTab';
 import { BalancesTab } from './ui/BalancesTab';
-import { SettleTab } from './ui/SettleTab';
+import { SettleTab, buildUpiUri } from './ui/SettleTab';
+import { QrCode } from './ui/QrCode';
 import { ReceiptTab } from './ui/ReceiptTab';
 import { GroupManagePanel } from './ui/GroupManagePanel';
 import { ComparePage } from './ui/ComparePage';
@@ -114,6 +120,10 @@ const SAMPLE_PHRASES_PERSONAL = [
 ];
 
 export const App: React.FC = () => {
+  const [showSplash, setShowSplash] = useState<boolean>(true);
+  const [showVoicePanel, setShowVoicePanel] = useState<boolean>(false);
+  const [fieldListening, setFieldListening] = useState<'groupName' | 'members' | null>(null);
+  const [expandedVendorQr, setExpandedVendorQr] = useState<string | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(() => loadUserProfile());
   const [userNameDraft, setUserNameDraft] = useState<string>('');
   const [userUpiDraft, setUserUpiDraft] = useState<string>('');
@@ -201,6 +211,32 @@ export const App: React.FC = () => {
   }, [events, activeMembers]);
 
   const transfers = useMemo(() => simplifyDebts(balances), [balances]);
+
+  const reviewRecord = useMemo(() => {
+    if (!pendingParse || isPersonal || pendingParse.intent !== 'add_expense') return null;
+    const allNames = activeMembers.map((m) => m.name);
+    const mentions = mentionsFromParseResult(pendingParse);
+    const resolutions = resolveContacts(mentions, activeMembers, currentUser);
+    const calculated = calculate(
+      {
+        description: pendingParse.description || 'Expense',
+        category: pendingParse.category || 'Other',
+        total_rupees: pendingParse.total_paise / 100,
+        mentions,
+        resolutions,
+        source: parseSource === 'llm' ? 'llm' : 'rules',
+        language,
+      },
+      allNames,
+      currentUser,
+    );
+    return validate(calculated, allNames);
+  }, [pendingParse, isPersonal, activeMembers, currentUser, parseSource, language]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setShowSplash(false), 900);
+    return () => clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     fetch('/api/health')
@@ -1035,16 +1071,57 @@ export const App: React.FC = () => {
     showToast('All data reset');
   };
 
+  const speakIntoField = (field: 'groupName' | 'members') => {
+    if (!isRecognitionSupported()) {
+      showToast('Speech recognition unsupported in this browser — type instead.');
+      return;
+    }
+    const rec = new VoiceRecognizer();
+    setFieldListening(field);
+    rec.start(language, {
+      onTranscriptUpdate: (finalT, interimT) => {
+        const text = (finalT || interimT).trim();
+        if (!text) return;
+        if (field === 'groupName') {
+          setNewGroupName(text);
+        } else {
+          setNewGroupMembers(text.replace(/\s+and\s+/gi, ', '));
+        }
+      },
+      onError: (msg) => {
+        showToast(msg);
+        setFieldListening(null);
+      },
+      onStateChange: (listening) => {
+        if (!listening) setFieldListening(null);
+      },
+    });
+    setTimeout(() => {
+      rec.stop();
+      setFieldListening(null);
+    }, 5000);
+  };
+
   const handleCreateGroupSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newGroupName.trim()) return;
     const memberList = newGroupMembers
-      .split(',')
+      .split(/,|\band\b/i)
       .map((s) => s.trim())
       .filter(Boolean);
-    const created = createGroup(newGroupName, memberList, currentUser, people, groups);
+    const created = createGroupFromContacts(
+      newGroupName,
+      memberList,
+      currentUser,
+      contacts,
+      people,
+      groups,
+    );
+    setContacts(created.contacts);
+    saveContacts(created.contacts);
     persistPeopleAndGroups(created.people, created.groups);
     setActiveGroupId(created.group.id);
+    setMainView('groups');
     setNewGroupName('');
     setNewGroupMembers('');
     setShowCreateGroup(false);
@@ -1086,6 +1163,23 @@ export const App: React.FC = () => {
 
   const samplePhrases = isPersonal ? SAMPLE_PHRASES_PERSONAL : SAMPLE_PHRASES_GROUP;
 
+  if (showSplash) {
+    return (
+      <div className="onboarding-shell" aria-label="Loading SplitVoice">
+        <div className="onboarding-card" style={{ alignItems: 'center', textAlign: 'center', padding: '36px 24px' }}>
+          <div className="hero-icon-badge">
+            <WalletIcon size={40} />
+          </div>
+          <h1 className="hero-title">SplitVoice</h1>
+          <p className="hint">Voice-first expense &amp; contact tab assistant</p>
+          <div className="splash-loader-track">
+            <div className="splash-loader-fill" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (showComparePage) {
     return (
       <ComparePage
@@ -1114,6 +1208,11 @@ export const App: React.FC = () => {
             };
             setUserProfile(profile);
             saveUserProfile(profile);
+            if (contacts.length === 0) {
+              const seeded = getDefaultContacts();
+              setContacts(seeded);
+              saveContacts(seeded);
+            }
             setMainView('personal');
           }}
         >
@@ -1199,6 +1298,13 @@ export const App: React.FC = () => {
             <button
               type="button"
               className="btn btn-sm btn-ghost"
+              onClick={() => setShowVoicePanel((v) => !v)}
+            >
+              Voice
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-ghost"
               onClick={() => {
                 setShowComparePage(true);
                 if (typeof window !== 'undefined') {
@@ -1254,24 +1360,70 @@ export const App: React.FC = () => {
         )}
       </header>
 
-      {/* Create Group Form */}
+      {/* Create Group Form (with Voice Input + Contact Picker) */}
       {showCreateGroup && (
         <form className="card" onSubmit={handleCreateGroupSubmit}>
           <strong>Create a new group</strong>
-          <input
-            type="text"
-            className="input"
-            placeholder="Group name (e.g. Ooty Trip)"
-            value={newGroupName}
-            onChange={(e) => setNewGroupName(e.target.value)}
-          />
-          <input
-            type="text"
-            className="input"
-            placeholder="Members comma-separated (e.g. Ravi, Meena, Priya)"
-            value={newGroupMembers}
-            onChange={(e) => setNewGroupMembers(e.target.value)}
-          />
+          <div className="inline-form">
+            <input
+              type="text"
+              className="input"
+              placeholder="Group name (e.g. Varkala Trip)"
+              value={newGroupName}
+              onChange={(e) => setNewGroupName(e.target.value)}
+            />
+            <button
+              type="button"
+              className={`btn btn-sm ${fieldListening === 'groupName' ? 'btn-danger' : 'btn-secondary'}`}
+              aria-label="Speak group name"
+              onClick={() => speakIntoField('groupName')}
+            >
+              <MicIcon size={16} />
+              <span>{fieldListening === 'groupName' ? 'Listening' : 'Speak'}</span>
+            </button>
+          </div>
+          <div className="inline-form">
+            <input
+              type="text"
+              className="input"
+              placeholder="Members (e.g. Varun, Manish, Priya)"
+              value={newGroupMembers}
+              onChange={(e) => setNewGroupMembers(e.target.value)}
+            />
+            <button
+              type="button"
+              className={`btn btn-sm ${fieldListening === 'members' ? 'btn-danger' : 'btn-secondary'}`}
+              aria-label="Speak member names"
+              onClick={() => speakIntoField('members')}
+            >
+              <MicIcon size={16} />
+              <span>{fieldListening === 'members' ? 'Listening' : 'Speak'}</span>
+            </button>
+          </div>
+          {contacts.filter((c) => c.role === 'person').length > 0 && (
+            <div className="chip-row">
+              <span className="hint" style={{ width: '100%' }}>Tap saved contacts to add:</span>
+              {contacts
+                .filter((c) => c.role === 'person')
+                .slice(0, 10)
+                .map((c) => {
+                  const selected = newGroupMembers.toLowerCase().includes(c.name.toLowerCase());
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={`chip ${selected ? 'chip-active' : ''}`}
+                      onClick={() => {
+                        if (selected) return;
+                        setNewGroupMembers((prev) => (prev.trim() ? `${prev.trim()}, ${c.name}` : c.name));
+                      }}
+                    >
+                      {selected ? `✓ ${c.name}` : `+ ${c.name}`}
+                    </button>
+                  );
+                })}
+            </div>
+          )}
           <div className="review-actions">
             <button type="submit" className="btn btn-primary">
               Create Group
@@ -1344,8 +1496,20 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Voice Console (Tap-to-start, Tap-to-stop + Editable Transcript) */}
+      {/* Voice Console (Opens when user taps Speak Expense FAB or during confirming/parsing) */}
+      {(showVoicePanel || dialogueState !== 'idle' || Boolean(pendingParse) || Boolean(spokenText)) && (
       <section className="voice-panel" aria-label="Voice assistant">
+        <div className="event-header">
+          <span className="dialogue-state-label">Voice Assistant</span>
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            style={{ minHeight: 32, height: 32, padding: '0 10px' }}
+            onClick={() => setShowVoicePanel(false)}
+          >
+            Minimize
+          </button>
+        </div>
         <div className="mic-row">
           <button
             type="button"
@@ -1495,6 +1659,7 @@ export const App: React.FC = () => {
           ))}
         </div>
       </section>
+      )}
 
       {/* Unknown Name Prompt (Milestone 2) */}
       {unknownPrompt && activeGroup && (
@@ -1607,7 +1772,7 @@ export const App: React.FC = () => {
 
           {!isPersonal && (
             <div className="member-chips-edit">
-              <span className="hint">Tap to toggle Shares / Excluded / Pays:</span>
+              <span className="hint">Tap to toggle Shares / Excluded / Paid (recomputes instantly):</span>
               <div className="chip-row">
                 {activeMembers.map((m) => {
                   const isExcluded = pendingParse.exclusions.includes(m.name);
@@ -1615,6 +1780,9 @@ export const App: React.FC = () => {
                   const isSharing =
                     !isExcluded &&
                     (pendingParse.participants === 'all' || pendingParse.participants.includes(m.name));
+                  const paidAmt = reviewRecord?.paid.find((p) => p.contact === m.name)?.paise ?? 0;
+                  const shareAmt = reviewRecord?.shares.find((s) => s.contact === m.name)?.paise ?? 0;
+
                   return (
                     <div key={m.name} className="member-chip-group">
                       <button
@@ -1622,19 +1790,28 @@ export const App: React.FC = () => {
                         className={`chip ${isSharing ? 'chip-active' : ''}`}
                         onClick={() => applyMemberToggle(m.name, isSharing ? 'exclude' : 'share')}
                       >
-                        {m.name}: {isExcluded ? 'Excluded' : 'Shares'}
+                        {m.name}: {isExcluded ? 'Excluded' : `Owes ${formatPaise(shareAmt)}`}
                       </button>
                       <button
                         type="button"
                         className={`chip ${isPayer ? 'chip-active' : ''}`}
                         onClick={() => applyMemberToggle(m.name, 'pay')}
                       >
-                        {isPayer ? 'Paid ✓' : 'Set Payer'}
+                        {isPayer ? `Paid ${formatPaise(paidAmt)}` : 'Set Payer'}
                       </button>
                     </div>
                   );
                 })}
               </div>
+            </div>
+          )}
+
+          {reviewRecord && reviewRecord.needs_clarification.length > 0 && (
+            <div className="alert alert-warn">
+              <strong>Validation ({reviewRecord.status}):</strong>
+              {reviewRecord.needs_clarification.map((q, idx) => (
+                <div key={idx}>• {q}</div>
+              ))}
             </div>
           )}
 
@@ -1770,6 +1947,15 @@ export const App: React.FC = () => {
             saveContacts(res.contacts);
             showToast(`Saved ${res.contact.name}`);
           }}
+          onImportContacts={(imported) => {
+            let next = [...contacts];
+            for (const item of imported) {
+              next = upsertContact({ name: item.name, upiId: item.upiId, role: 'person' }, next).contacts;
+            }
+            setContacts(next);
+            saveContacts(next);
+            showToast(`Imported ${imported.length} contact(s)`);
+          }}
           onDeleteContact={(id) => {
             const next = removeContact(id, contacts);
             setContacts(next);
@@ -1824,53 +2010,79 @@ export const App: React.FC = () => {
             </div>
           </div>
 
-          {/* Running Vendor Tabs ("Who I Owe") */}
+          {/* Running Contact Tabs ("Who I Owe") */}
           {vendorTabs.length > 0 && (
             <div className="ledger-list">
-              <h3>Running Vendor Tabs (Who I Owe)</h3>
-              {vendorTabs.map((vt) => (
-                <div key={vt.vendorId} className="card">
-                  <div className="event-header">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span className="card-icon-badge">
-                        <StoreIcon size={18} />
-                      </span>
-                      <div>
-                        <strong>{vt.vendorName}</strong>
-                        <div className="hint">{vt.history.length} entries</div>
+              <h3>Who I Owe (Contact Tabs)</h3>
+              {vendorTabs.map((vt) => {
+                const matchedContact = contacts.find(
+                  (c) => c.id === vt.vendorId || c.name.toLowerCase() === vt.vendorName.toLowerCase(),
+                );
+                const upiId = matchedContact?.upiId || `${vt.vendorName.toLowerCase().replace(/\s+/g, '')}@demo.upi`;
+                const upiUri = buildUpiUri(upiId, vt.vendorName, vt.balance_paise, 'SplitVoice Tab');
+                const isQrOpen = expandedVendorQr === vt.vendorId;
+
+                return (
+                  <div key={vt.vendorId} className="card">
+                    <div className="event-header">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span className="card-icon-badge">
+                          <StoreIcon size={18} />
+                        </span>
+                        <div>
+                          <strong>{vt.vendorName}</strong>
+                          <div className="hint">{upiId} · {vt.history.length} entries</div>
+                        </div>
                       </div>
-                    </div>
-                    <span className={`badge ${vt.balance_paise > 0 ? 'badge-warn' : 'badge-success'}`}>
-                      {vt.balance_paise > 0 ? `Due ${formatPaise(vt.balance_paise)}` : 'Settled'}
-                    </span>
-                  </div>
-                  <div className="event-shares">
-                    {vt.history.slice(-4).map((h) => (
-                      <span key={h.id} className="share-pill">
-                        {h.type === 'charge' ? '+' : '-'}{formatPaise(h.amount_paise)} ({h.description})
+                      <span className={`badge ${vt.balance_paise > 0 ? 'badge-warn' : 'badge-success'}`}>
+                        {vt.balance_paise > 0 ? `Owe ${formatPaise(vt.balance_paise)}` : 'Settled'}
                       </span>
-                    ))}
-                  </div>
-                  {vt.balance_paise > 0 && (
-                    <div className="review-actions">
-                      <button
-                        type="button"
-                        className="btn btn-secondary"
-                        onClick={() => {
-                          const res = recordVendorPayment(vt.vendorId, undefined, vendorTabs);
-                          if (res) {
-                            setVendorTabs(res.tabs);
-                            saveVendorTabs(res.tabs);
-                            showToast(`Settled ${vt.vendorName}`);
-                          }
-                        }}
-                      >
-                        Settle Full ({formatPaise(vt.balance_paise)})
-                      </button>
                     </div>
-                  )}
-                </div>
-              ))}
+                    <div className="event-shares">
+                      {vt.history.slice(-4).map((h) => (
+                        <span key={h.id} className="share-pill">
+                          {h.type === 'charge' ? '+' : '-'}{formatPaise(h.amount_paise)} ({h.description})
+                        </span>
+                      ))}
+                    </div>
+                    {vt.balance_paise > 0 && (
+                      <div className="transfer-actions">
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => setExpandedVendorQr(isQrOpen ? null : vt.vendorId)}
+                        >
+                          {isQrOpen ? 'Hide UPI QR' : 'Pay / UPI QR'}
+                        </button>
+                        <a href={upiUri} className="btn btn-primary">
+                          Send via UPI
+                        </a>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          onClick={() => {
+                            const res = recordVendorPayment(vt.vendorId, undefined, vendorTabs);
+                            if (res) {
+                              setVendorTabs(res.tabs);
+                              saveVendorTabs(res.tabs);
+                              setExpandedVendorQr(null);
+                              showToast(`Settled ${vt.vendorName}`);
+                            }
+                          }}
+                        >
+                          Settle ({formatPaise(vt.balance_paise)})
+                        </button>
+                      </div>
+                    )}
+                    {isQrOpen && vt.balance_paise > 0 && (
+                      <div className="qr-panel">
+                        <QrCode value={upiUri} label={`Pay ${vt.vendorName} ${formatPaise(vt.balance_paise)}`} />
+                        <code className="upi-uri-text">{upiUri}</code>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
 
@@ -1898,6 +2110,18 @@ export const App: React.FC = () => {
         </section>
       ) : activeGroup ? (
         <>
+          <div className="card" style={{ marginBottom: 0 }}>
+            <div className="event-header">
+              <span>Overall in <strong>{activeGroup.name}</strong></span>
+              {(() => {
+                const myBal = balances[currentUser] ?? 0;
+                if (myBal > 0) return <strong className="positive">you are owed {formatPaise(myBal)}</strong>;
+                if (myBal < 0) return <strong className="negative">you owe {formatPaise(-myBal)}</strong>;
+                return <span className="settled">settled up</span>;
+              })()}
+            </div>
+          </div>
+
           <nav className="tabs-bar" aria-label="Group views">
             {(['ledger', 'balances', 'settle'] as Tab[]).map((tab) => (
               <button
@@ -1942,6 +2166,34 @@ export const App: React.FC = () => {
           </main>
         </>
       ) : null}
+
+      {/* Floating Voice-First Action Button */}
+      <button
+        type="button"
+        className={`voice-fab ${dialogueState === 'listening' ? 'voice-fab-listening' : ''}`}
+        onClick={() => {
+          setShowVoicePanel(true);
+          if (dialogueState === 'listening') {
+            handleStopListening();
+          } else {
+            handleStartListening(false);
+          }
+        }}
+        aria-label={dialogueState === 'listening' ? 'Stop voice input' : 'Speak expense'}
+      >
+        {dialogueState === 'listening' ? (
+          <>
+            <span className="listening-dot" />
+            <StopIcon size={18} />
+            <span>Stop</span>
+          </>
+        ) : (
+          <>
+            <MicIcon size={20} />
+            <span>Speak Expense</span>
+          </>
+        )}
+      </button>
 
       {/* Bottom Navigation Bar */}
       <nav className="bottom-nav" aria-label="Primary navigation">
